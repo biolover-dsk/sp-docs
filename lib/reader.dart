@@ -2828,7 +2828,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   Future<Uint8List> _currentBytesForOutput() async =>
-      _edited ? _buildEditedBytes() : _bytes!;
+      _edited ? await _buildEditedBytes() : _bytes!;
 
   Future<void> _share() async {
     try {

@@ -1156,7 +1156,7 @@ class _ProWatermarkState extends _ProPdfState<ProWatermark> {
     super.dispose();
   }
 
-  String get _label =>
+  String get _wmLabel =>
       _text.text.trim().isEmpty ? watermarkText : _text.text.trim();
 
   Offset _anchor(Size page) => switch (position) {
@@ -1177,7 +1177,7 @@ class _ProWatermarkState extends _ProPdfState<ProWatermark> {
           g.setTransparency(opacity.clamp(0.03, 1.0));
           g.translateTransform(centre.dx, centre.dy);
           g.rotateTransform(rotation);
-          g.drawString(_label, font,
+          g.drawString(_wmLabel, font,
               brush: PdfSolidBrush(_pdfColor(color)),
               bounds: Rect.fromLTWH(
                   -pageSize.width / 2, -size / 2, pageSize.width, size + 16),
@@ -1208,7 +1208,7 @@ class _ProWatermarkState extends _ProPdfState<ProWatermark> {
         overlay: (preview, scale) {
           Widget mark() => Transform.rotate(
                 angle: rotation * math.pi / 180,
-                child: Text(_label,
+                child: Text(_wmLabel,
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: size * scale,
