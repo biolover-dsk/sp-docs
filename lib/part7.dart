@@ -198,7 +198,7 @@ class _OfficeToolState extends State<OfficeTool> {
         final text = PdfTextExtractor(doc).extractText();
         doc.dispose();
         final out = makeDocx(
-            '$text\n\n— $watermarkText ke PDF Tools se banaya gaya');
+            '$text\n\n— $watermarkText ke SP Docs se banaya gaya');
         final file = await writeBytes('$base.docx', out);
         if (!mounted) return;
         showActionFeedback(context, FeedbackKind.convert, message: 'Word file ban gayi');

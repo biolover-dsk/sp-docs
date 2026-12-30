@@ -18,8 +18,8 @@ import 'theme.dart';
 import 'utils.dart' show safeName;
 
 /// Part 9: PDF to Image + Long image — seedha Gallery me JPG save.
-/// PDF to Image: Pictures/PDF Tools/<PDF name>/page-1.jpg ...
-/// Long image:   Pictures/PDF Tools/Long Images/<name>-long.jpg
+/// PDF to Image: Pictures/SP Docs/<PDF name>/page-1.jpg ...
+/// Long image:   Pictures/SP Docs/Long Images/<name>-long.jpg
 /// Bahut lambi PDF ho to long image hisso (parts) me bant jati hai (OOM se bachne ke liye).
 class ExportTool extends StatefulWidget {
   final bool long;
@@ -92,7 +92,7 @@ class _ExportToolState extends State<ExportTool> {
       try {
         final dirs = await getExternalStorageDirectories(type: StorageDirectory.pictures);
         if (dirs != null && dirs.isNotEmpty) {
-          final dir = Directory('${dirs.first.path}/PDF Tools/$folder');
+          final dir = Directory('${dirs.first.path}/SP Docs/$folder');
           await dir.create(recursive: true);
           final f = File('${dir.path}/$fileName');
           await f.writeAsBytes(jpg, flush: true);
@@ -113,8 +113,8 @@ class _ExportToolState extends State<ExportTool> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: Text(AppSettings.t(
-                'Gallery app khol kar "PDF Tools" folder dekho.',
-                'Open Gallery and look in the "PDF Tools" folder.'))));
+                'Gallery app khol kar "SP Docs" folder dekho.',
+                'Open Gallery and look in the "SP Docs" folder.'))));
       }
     }
   }
@@ -175,7 +175,7 @@ class _ExportToolState extends State<ExportTool> {
     }
     if (i == 0) throw 'Page image nahi bani. Dusri PDF try karo.';
     savedCount = i;
-    savedFolder = 'Pictures/PDF Tools/$folder/';
+    savedFolder = 'Pictures/SP Docs/$folder/';
   }
 
   Future<void> _runLong() async {
@@ -230,7 +230,7 @@ class _ExportToolState extends State<ExportTool> {
     await flush();
     if (part == 0) throw 'Long image nahi bani. Dusri PDF try karo.';
     savedCount = part;
-    savedFolder = 'Pictures/PDF Tools/Long Images/';
+    savedFolder = 'Pictures/SP Docs/Long Images/';
     if (part > 1 && mounted) {
       setState(() => status = AppSettings.t(
           'PDF bahut lambi thi, isliye long image $part hisso me bani hai.',
@@ -263,14 +263,14 @@ class _ExportToolState extends State<ExportTool> {
               const SizedBox(height: 8),
               Text(
                   AppSettings.t(
-                      'Har page ki JPG image seedha Gallery me save hogi: Pictures/PDF Tools/<PDF ka naam>/',
-                      'Each page JPG saves straight to Gallery: Pictures/PDF Tools/<PDF name>/'),
+                      'Har page ki JPG image seedha Gallery me save hogi: Pictures/SP Docs/<PDF ka naam>/',
+                      'Each page JPG saves straight to Gallery: Pictures/SP Docs/<PDF name>/'),
                   style: const TextStyle(color: kMuted)),
             ] else
               Text(
                   AppSettings.t(
-                      'Saare pages ek lambi JPG me jud kar Gallery me save honge: Pictures/PDF Tools/Long Images/. Bahut lambi PDF ho to image hisso me bant jayegi taaki phone atke nahi.',
-                      'All pages join into one long JPG in Gallery: Pictures/PDF Tools/Long Images/. Very long PDFs split into parts so the phone does not freeze.'),
+                      'Saare pages ek lambi JPG me jud kar Gallery me save honge: Pictures/SP Docs/Long Images/. Bahut lambi PDF ho to image hisso me bant jayegi taaki phone atke nahi.',
+                      'All pages join into one long JPG in Gallery: Pictures/SP Docs/Long Images/. Very long PDFs split into parts so the phone does not freeze.'),
                   style: const TextStyle(color: kMuted)),
             if (busy) ...[
               const SizedBox(height: 20),

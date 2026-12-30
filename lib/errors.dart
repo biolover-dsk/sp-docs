@@ -53,7 +53,7 @@ Future<void> showError(BuildContext context, Object e, {String? title}) async {
       actions: [
         TextButton(
           onPressed: () async {
-            await Clipboard.setData(ClipboardData(text: 'PDF Tools SHUBH error: $e'));
+            await Clipboard.setData(ClipboardData(text: 'SP Docs error: $e'));
             if (ctx.mounted) {
               ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
                   content: Text(AppSettings.t(

@@ -1,4 +1,4 @@
-# PDF Tools SHUBH
+# SP Docs
 
 Claude Parts 1-9 wala version. Aage ke parts Claude se hi banenge.
 Gemini wala code (Part 10-15) is repo me nahi hai, wo purani pdf-tools repo me hai.

@@ -112,7 +112,7 @@ class Home extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('PDF Tools SHUBH'),
+        title: const Text('SP Docs'),
         actions: [
           ValueListenableBuilder<bool>(
             valueListenable: SoundSettings.muted,

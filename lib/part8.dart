@@ -82,7 +82,7 @@ class _SettingsPageState extends State<SettingsPage> {
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 22),
               child: Center(
-                child: Text('PDF Tools SHUBH · SHUBHAM KUMAWAT',
+                child: Text('SP Docs · SHUBHAM KUMAWAT',
                     style: TextStyle(
                         color: kMuted,
                         letterSpacing: 2,
@@ -128,8 +128,8 @@ class _LockGateState extends State<LockGate> {
       final auth = LocalAuthentication();
       final ok = await auth.authenticate(
         localizedReason: AppSettings.t(
-            'PDF Tools SHUBH kholne ke liye fingerprint / PIN do',
-            'Use fingerprint / PIN to open PDF Tools SHUBH'),
+            'SP Docs kholne ke liye fingerprint / PIN do',
+            'Use fingerprint / PIN to open SP Docs'),
         options: const AuthenticationOptions(stickyAuth: true),
       );
       if (mounted) {

@@ -15,7 +15,7 @@ Future<void> main() async {
   runZonedGuarded(
     () => runApp(const PdfToolsApp()),
     (error, stack) {
-      debugPrint('PDF Tools SHUBH error: $error');
+      debugPrint('SP Docs error: $error');
     },
   );
 }
@@ -25,7 +25,7 @@ class PdfToolsApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'PDF Tools SHUBH',
+      title: 'SP Docs',
       debugShowCheckedModeBanner: false,
       theme: appTheme,
       home: const LockGate(child: Home()),
