@@ -48,7 +48,7 @@ class Split extends StatefulWidget {
 
 class _SplitState extends State<Split> {
   Uint8List? bytes;
-  String fileName = 'PDF chunein';
+  String fileName = 'Pick a PDF';
   int total = 0;
   bool busy = false;
   bool loadingThumbs = false;
@@ -111,7 +111,7 @@ class _SplitState extends State<Split> {
       });
       if (mounted) {
         showActionFeedback(context, FeedbackKind.add,
-            message: '$count pages mil gaye');
+            message: '$count pages found');
       }
     } catch (e) {
       if (mounted) {
@@ -170,7 +170,7 @@ class _SplitState extends State<Split> {
                   if (img == null) {
                     return const SizedBox(
                       height: 200,
-                      child: Center(child: Text('Preview nahi ban paya')),
+                      child: Center(child: Text('Could not create the preview')),
                     );
                   }
                   return ConstrainedBox(
@@ -189,7 +189,7 @@ class _SplitState extends State<Split> {
                 children: [
                   TextButton(
                     onPressed: () => Navigator.pop(ctx),
-                    child: const Text('Band karo'),
+                    child: const Text('Close'),
                   ),
                   FilledButton(
                     onPressed: () {
@@ -197,8 +197,8 @@ class _SplitState extends State<Split> {
                       Navigator.pop(ctx);
                     },
                     child: Text(selection.contains(index)
-                        ? 'Chunav hatao'
-                        : 'Ye page chuno'),
+                        ? 'Clear selection'
+                        : 'Select this page'),
                   ),
                 ],
               ),
@@ -213,7 +213,7 @@ class _SplitState extends State<Split> {
   void _continue() {
     if (selection.isEmpty) {
       showActionFeedback(context, FeedbackKind.error,
-          message: 'Pehle page chuno');
+          message: 'Select a page first');
       return;
     }
     setState(() {
@@ -222,7 +222,7 @@ class _SplitState extends State<Split> {
       selection.clear();
     });
     showActionFeedback(context, FeedbackKind.add,
-        message: 'File ${outputs.length} taiyaar');
+        message: 'File ${outputs.length} ready');
   }
 
   /// Add: aur pages chun kar dusri file banao (usi PDF se).
@@ -231,14 +231,14 @@ class _SplitState extends State<Split> {
     _scroll.animateTo(0,
         duration: const Duration(milliseconds: 450), curve: Curves.easeOut);
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Ab dusri file ke pages chuno, phir Continue dabao')));
+        content: Text('Now select pages from the next file, then tap Continue')));
   }
 
   void _applyRange() {
     final pages = parsePages(_rangeController.text, total);
     if (pages.isEmpty) {
       showActionFeedback(context, FeedbackKind.error,
-          message: 'Pages samajh nahi aaye');
+          message: 'Could not read the pages');
       return;
     }
     setState(() {
@@ -247,7 +247,7 @@ class _SplitState extends State<Split> {
         ..addAll(pages);
     });
     showActionFeedback(context, FeedbackKind.select,
-        message: '${pages.length} pages chune gaye');
+        message: '${pages.length} pages selected');
   }
 
   Future<void> save() async {
@@ -260,18 +260,18 @@ class _SplitState extends State<Split> {
     ];
     if (all.isEmpty) {
       showActionFeedback(context, FeedbackKind.error,
-          message: 'Pehle page chuno');
+          message: 'Select a page first');
       return;
     }
     setState(() => busy = true);
-    final progress = ProgressBox()..show(context, 'Split ho raha hai…');
+    final progress = ProgressBox()..show(context, 'Splitting…');
     try {
       final files = <XFile>[];
       var donePages = 0;
       final totalPages = all.fold<int>(0, (s, e) => s + e.pages.length);
       for (final part in all) {
         progress.update(
-            '$donePages / $totalPages pages ho gaye',
+            '$donePages / $totalPages pages done',
             totalPages == 0 ? null : donePages / totalPages);
         // UI ko saans lene do, app atke nahi.
         await Future<void>.delayed(Duration.zero);
@@ -291,7 +291,7 @@ class _SplitState extends State<Split> {
         await Share.shareXFiles(files);
         if (mounted) {
           showActionFeedback(context, FeedbackKind.save,
-              message: '${files.length} file save ho gayi');
+              message: '${files.length} file(s) saved');
         }
       }
     } catch (e) {
@@ -419,9 +419,9 @@ class _SplitState extends State<Split> {
                 const Expanded(
                   child: Center(
                     child: Text(
-                      'PDF chuno, phir pages ki tasveer par tap karke chuno.\n'
-                      'Lambe press se page bada dikhega.\n'
-                      '1000+ pages wali PDF bhi chalegi.',
+                      'Pick a PDF, then tap page thumbnails to select them.\n'
+                      'Long-press to see a page larger.\n'
+                      'PDFs with 1000+ pages work too.',
                       textAlign: TextAlign.center,
                       style: TextStyle(color: kMuted, height: 1.5),
                     ),
@@ -432,8 +432,8 @@ class _SplitState extends State<Split> {
                   padding: const EdgeInsets.symmetric(vertical: 10),
                   child: Text(
                     selection.isEmpty
-                        ? 'Pages par tap karke chuno'
-                        : '${selection.length} page chune gaye',
+                        ? 'Tap pages to select them'
+                        : '${selection.length} page(s) selected',
                     style: const TextStyle(
                         color: kInk, fontWeight: FontWeight.w700),
                   ),
@@ -454,7 +454,7 @@ class _SplitState extends State<Split> {
                   ),
                 ),
                 ExpansionTile(
-                  title: const Text('Number likh kar chuno (1-3,5)'),
+                  title: const Text('Select by number (1-3,5)'),
                   children: [
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
@@ -464,7 +464,7 @@ class _SplitState extends State<Split> {
                             child: TextField(
                               controller: _rangeController,
                               decoration: const InputDecoration(
-                                  hintText: 'jaise 1-3,5'),
+                                  hintText: 'e.g. 1-3,5'),
                             ),
                           ),
                           const SizedBox(width: 10),
@@ -472,7 +472,7 @@ class _SplitState extends State<Split> {
                             onPressed: _applyRange,
                             style: FilledButton.styleFrom(
                                 minimumSize: const Size(90, 50)),
-                            child: const Text('Chuno'),
+                            child: const Text('Select'),
                           ),
                         ],
                       ),
@@ -501,7 +501,7 @@ class _SplitState extends State<Split> {
               ],
               if (outputs.isNotEmpty)
                 ExpansionTile(
-                  title: Text('Banayi hui files (${outputs.length})'),
+                  title: Text('Created files (${outputs.length})'),
                   children: [
                     ConstrainedBox(
                       constraints: const BoxConstraints(maxHeight: 180),
@@ -514,7 +514,7 @@ class _SplitState extends State<Split> {
                           title: TextField(
                             controller: outputs[i].name,
                             decoration: const InputDecoration(
-                                labelText: 'File ka naam', isDense: true),
+                                labelText: 'File name', isDense: true),
                           ),
                           subtitle: Text(
                               'Pages: ${outputs[i].pages.map((e) => e + 1).join(', ')}'),
@@ -539,7 +539,7 @@ class _SplitState extends State<Split> {
               FilledButton.icon(
                 onPressed: (busy || bytes == null) ? null : save,
                 icon: const Icon(Icons.call_split),
-                label: Text(busy ? 'Ban raha hai…' : 'Split & Save'),
+                label: Text(busy ? 'Creating…' : 'Split & Save'),
               ),
             ],
           ),

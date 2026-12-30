@@ -13,7 +13,6 @@ import 'package:syncfusion_flutter_pdf/pdf.dart';
 import 'errors.dart';
 import 'feedback.dart';
 import 'part5.dart' show pickPdf, pdfPickerCard, writeBytes;
-import 'settings.dart';
 import 'theme.dart';
 import 'utils.dart' show safeName;
 
@@ -55,7 +54,7 @@ class _ExportToolState extends State<ExportTool> {
       final doc = PdfDocument(inputBytes: b);
       final count = doc.pages.count;
       doc.dispose();
-      if (count == 0) throw 'Is PDF me koi page nahi hai. Dusri file try karo.';
+      if (count == 0) throw 'This PDF has no pages. Try another file.';
       setState(() {
         bytes = b;
         name = f.name;
@@ -67,7 +66,7 @@ class _ExportToolState extends State<ExportTool> {
       });
       if (mounted) {
         showActionFeedback(context, FeedbackKind.add,
-            message: '$total pages mil gaye');
+            message: '$total pages found');
       }
     } catch (e) {
       if (mounted) showError(context, e);
@@ -83,7 +82,7 @@ class _ExportToolState extends State<ExportTool> {
         'folder': folder,
       });
       if (uri != null && uri.isNotEmpty) return uri;
-      throw 'Gallery save khaali raha';
+      throw 'Nothing was saved to Gallery';
     } on MissingPluginException {
       final f = await writeBytes(fileName, jpg);
       return f.path;
@@ -112,16 +111,14 @@ class _ExportToolState extends State<ExportTool> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text(AppSettings.t(
-                'Gallery app khol kar "SP Docs" folder dekho.',
-                'Open Gallery and look in the "SP Docs" folder.'))));
+            content: Text('Open Gallery and look in the "SP Docs" folder.')));
       }
     }
   }
 
   Future<void> run() async {
     if (bytes == null) {
-      if (mounted) showError(context, 'Pehle PDF chuno, phir aage badho.');
+      if (mounted) showError(context, 'Pick a PDF first, then continue.');
       return;
     }
     setState(() {
@@ -140,7 +137,7 @@ class _ExportToolState extends State<ExportTool> {
       }
       if (!mounted) return;
       showActionFeedback(context, FeedbackKind.save,
-          message: AppSettings.t('Gallery me save ho gaya', 'Saved to Gallery'));
+          message: 'Saved to Gallery');
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
@@ -169,11 +166,11 @@ class _ExportToolState extends State<ExportTool> {
       if (mounted) {
         setState(() {
           progress = total == 0 ? 0 : i / total;
-          status = '$i / $total pages Gallery me save hue';
+          status = '$i / $total pages saved to Gallery';
         });
       }
     }
-    if (i == 0) throw 'Page image nahi bani. Dusri PDF try karo.';
+    if (i == 0) throw 'Could not create the page image. Try another PDF.';
     savedCount = i;
     savedFolder = 'Pictures/SP Docs/$folder/';
   }
@@ -223,18 +220,16 @@ class _ExportToolState extends State<ExportTool> {
       if (mounted) {
         setState(() {
           progress = total == 0 ? 0 : pageNo / total;
-          status = '$pageNo / $total pages jude';
+          status = '$pageNo / $total pages joined';
         });
       }
     }
     await flush();
-    if (part == 0) throw 'Long image nahi bani. Dusri PDF try karo.';
+    if (part == 0) throw 'Could not create the long image. Try another PDF.';
     savedCount = part;
     savedFolder = 'Pictures/SP Docs/Long Images/';
     if (part > 1 && mounted) {
-      setState(() => status = AppSettings.t(
-          'PDF bahut lambi thi, isliye long image $part hisso me bani hai.',
-          'PDF was very long, so the long image was split into $part parts.'));
+      setState(() => status = 'PDF was very long, so the long image was split into $part parts.');
     }
   }
 
@@ -246,7 +241,7 @@ class _ExportToolState extends State<ExportTool> {
             pdfPickerCard(name, total, pick),
             const SizedBox(height: 16),
             if (!widget.long) ...[
-              Text(AppSettings.t('Quality (DPI)', 'Quality (DPI)'),
+              Text('Quality (DPI)',
                   style: const TextStyle(fontWeight: FontWeight.w800)),
               const SizedBox(height: 8),
               Wrap(spacing: 8, children: [
@@ -262,15 +257,11 @@ class _ExportToolState extends State<ExportTool> {
               ]),
               const SizedBox(height: 8),
               Text(
-                  AppSettings.t(
-                      'Har page ki JPG image seedha Gallery me save hogi: Pictures/SP Docs/<PDF ka naam>/',
-                      'Each page JPG saves straight to Gallery: Pictures/SP Docs/<PDF name>/'),
+                  'Each page JPG saves straight to Gallery: Pictures/SP Docs/<PDF name>/',
                   style: const TextStyle(color: kMuted)),
             ] else
               Text(
-                  AppSettings.t(
-                      'Saare pages ek lambi JPG me jud kar Gallery me save honge: Pictures/SP Docs/Long Images/. Bahut lambi PDF ho to image hisso me bant jayegi taaki phone atke nahi.',
-                      'All pages join into one long JPG in Gallery: Pictures/SP Docs/Long Images/. Very long PDFs split into parts so the phone does not freeze.'),
+                  'All pages join into one long JPG in Gallery: Pictures/SP Docs/Long Images/. Very long PDFs split into parts so the phone does not freeze.',
                   style: const TextStyle(color: kMuted)),
             if (busy) ...[
               const SizedBox(height: 20),
@@ -286,10 +277,8 @@ class _ExportToolState extends State<ExportTool> {
                 child: ListTile(
                   leading: const Icon(Icons.photo_library, color: Colors.purple, size: 32),
                   title: Text(widget.long
-                      ? AppSettings.t('Long image Gallery me save ho gayi ($savedCount file)',
-                          'Long image saved to Gallery ($savedCount file)')
-                      : AppSettings.t('$savedCount images Gallery me save ho gayi',
-                          '$savedCount images saved to Gallery')),
+                      ? 'Long image saved to Gallery ($savedCount file)'
+                      : '$savedCount images saved to Gallery'),
                   subtitle: Text(savedFolder!),
                 ),
               ),
@@ -303,7 +292,7 @@ class _ExportToolState extends State<ExportTool> {
                   child: FilledButton.icon(
                     onPressed: openSaved,
                     icon: const Icon(Icons.open_in_new),
-                    label: Text(AppSettings.t('Gallery me kholo', 'Open in Gallery')),
+                    label: Text('Open in Gallery'),
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -317,7 +306,7 @@ class _ExportToolState extends State<ExportTool> {
                                 shareFiles.map((f) => XFile(f.path)).toList());
                           },
                     icon: const Icon(Icons.share),
-                    label: Text(AppSettings.t('Share karo', 'Share')),
+                    label: Text('Share'),
                   ),
                 ),
               ]),
@@ -327,8 +316,8 @@ class _ExportToolState extends State<ExportTool> {
               onPressed: busy || bytes == null ? null : run,
               icon: const Icon(Icons.photo_library),
               label: Text(busy
-                  ? AppSettings.t('Ho raha hai…', 'Working…')
-                  : AppSettings.t('$title — Gallery me save karo', '$title — save to Gallery')),
+                  ? 'Working…'
+                  : '$title — save to Gallery'),
             ),
           ]),
         ),

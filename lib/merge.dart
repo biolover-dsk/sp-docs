@@ -26,7 +26,7 @@ class _MergeState extends State<Merge> {
       setState(() => files.addAll(chosen));
       if (mounted) {
         showActionFeedback(context, FeedbackKind.add,
-            message: '${chosen.length} file add ho gayi');
+            message: '${chosen.length} file(s) added');
       }
     }
   }
@@ -58,7 +58,7 @@ class _MergeState extends State<Merge> {
         showActionFeedback(
             context,
             widget.images ? FeedbackKind.success : FeedbackKind.merge,
-            message: widget.images ? 'PDF ban gaya' : 'Merge ho gaya');
+            message: widget.images ? 'PDF created' : 'Merged');
         await Future<void>.delayed(const Duration(milliseconds: 650));
         if (mounted) {
           await savePdf(context, out, widget.images ? 'images' : 'merged');
@@ -86,11 +86,11 @@ class _MergeState extends State<Merge> {
         header: OutlinedButton.icon(
           onPressed: pick,
           icon: const Icon(Icons.add),
-          label: Text(widget.images ? 'Images chunein' : 'PDF files chunein'),
+          label: Text(widget.images ? 'Pick images' : 'Pick PDF files'),
         ),
         footer: const Padding(
           padding: EdgeInsets.only(top: 12),
-          child: Text('Files ko upar-neeche drag karke order badal sakte hain.',
+          child: Text('Drag files up or down to change the order.',
               style: TextStyle(color: kMuted)),
         ),
         itemCount: files.length,
@@ -125,8 +125,8 @@ class _MergeState extends State<Merge> {
         child: FilledButton(
           onPressed: (busy || files.isEmpty) ? null : make,
           child: Text(busy
-              ? 'Ban raha hai…'
-              : (widget.images ? 'PDF banayein' : 'Merge & Save')),
+              ? 'Creating…'
+              : (widget.images ? 'Make PDF' : 'Merge & Save')),
         ),
       ),
     );

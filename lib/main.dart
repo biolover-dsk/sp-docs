@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'home.dart';
+import 'shell.dart';
 import 'part8.dart';
 import 'settings.dart';
 import 'theme.dart';
@@ -28,7 +29,7 @@ class PdfToolsApp extends StatelessWidget {
       title: 'SP Docs',
       debugShowCheckedModeBanner: false,
       theme: appTheme,
-      home: const LockGate(child: Home()),
+      home: const LockGate(child: MainShell(tools: Home())),
     );
   }
 }

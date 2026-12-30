@@ -42,9 +42,9 @@ void err(BuildContext c, Object e) => showError(c, e);
 Widget pdfPickerCard(String? name, int pages, VoidCallback onTap) => Card(
       child: ListTile(
         leading: const Icon(Icons.picture_as_pdf, color: Colors.red, size: 34),
-        title: Text(name ?? 'PDF chunein',
+        title: Text(name ?? 'Pick a PDF',
             maxLines: 1, overflow: TextOverflow.ellipsis),
-        subtitle: Text(name == null ? 'Tap karke file chuno' : '$pages pages'),
+        subtitle: Text(name == null ? 'Tap to pick a file' : '$pages pages'),
         trailing: const Icon(Icons.folder_open),
         onTap: onTap,
       ),
@@ -123,7 +123,7 @@ class _TextToPdfState extends State<TextToPdf> {
         y += lineH;
       }
       if (!mounted) return;
-      showActionFeedback(context, FeedbackKind.text, message: 'PDF ban gaya');
+      showActionFeedback(context, FeedbackKind.text, message: 'PDF created');
       await Future<void>.delayed(const Duration(milliseconds: 600));
       if (mounted) {
         await savePdf(context, doc,
@@ -145,14 +145,14 @@ class _TextToPdfState extends State<TextToPdf> {
             TextField(
                 controller: title,
                 decoration: const InputDecoration(
-                    labelText: 'Title (upar bada likha aayega)')),
+                    labelText: 'Title (shown large at the top)')),
             const SizedBox(height: 12),
             TextField(
               controller: body,
               minLines: 10,
               maxLines: 18,
               decoration: const InputDecoration(
-                  labelText: 'Apna text yahan likho ya paste karo',
+                  labelText: 'Write or paste your text here',
                   alignLabelWithHint: true),
             ),
             const SizedBox(height: 12),
@@ -168,7 +168,7 @@ class _TextToPdfState extends State<TextToPdf> {
             FilledButton.icon(
               onPressed: busy ? null : make,
               icon: const Icon(Icons.picture_as_pdf),
-              label: Text(busy ? 'Ban raha hai…' : 'PDF banayein & Save'),
+              label: Text(busy ? 'Creating…' : 'Make PDF & Save'),
             ),
           ]),
         ),
@@ -193,7 +193,7 @@ class _ScanToPdfState extends State<ScanToPdf> {
     final b = await x.readAsBytes();
     setState(() => pages.add(b));
     if (mounted) {
-      showActionFeedback(context, FeedbackKind.scan, message: 'Page scan ho gaya');
+      showActionFeedback(context, FeedbackKind.scan, message: 'Page scanned');
     }
   }
 
@@ -206,7 +206,7 @@ class _ScanToPdfState extends State<ScanToPdf> {
       setState(() {});
       if (mounted) {
         showActionFeedback(context, FeedbackKind.add,
-            message: '${xs.length} page add ho gaye');
+            message: '${xs.length} page(s) added');
       }
     }
   }
@@ -241,7 +241,7 @@ class _ScanToPdfState extends State<ScanToPdf> {
             Rect.fromLTWH((size.width - w) / 2, (size.height - h) / 2, w, h));
       }
       if (!mounted) return;
-      showActionFeedback(context, FeedbackKind.scan, message: 'Scan PDF ban gaya');
+      showActionFeedback(context, FeedbackKind.scan, message: 'Scanned PDF created');
       await Future<void>.delayed(const Duration(milliseconds: 600));
       if (mounted) await savePdf(context, doc, 'scan');
       if (mounted) showActionFeedback(context, FeedbackKind.save);
@@ -276,7 +276,7 @@ class _ScanToPdfState extends State<ScanToPdf> {
             Expanded(
               child: pages.isEmpty
                   ? const Center(
-                      child: Text('Camera se page ki photo lo,\nphir PDF banao',
+                      child: Text('Take a photo of the page,\nthen make a PDF',
                           textAlign: TextAlign.center,
                           style: TextStyle(color: kMuted, fontSize: 16)))
                   : ReorderableListView.builder(
@@ -292,7 +292,7 @@ class _ScanToPdfState extends State<ScanToPdf> {
                           leading: Image.memory(pages[i],
                               width: 44, height: 56, fit: BoxFit.cover),
                           title: Text('Page ${i + 1}'),
-                          subtitle: const Text('Drag karke order badlo'),
+                          subtitle: const Text('Drag to reorder'),
                           trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                             IconButton(
                                 icon: const Icon(Icons.rotate_right),
@@ -314,7 +314,7 @@ class _ScanToPdfState extends State<ScanToPdf> {
               child: FilledButton.icon(
                 onPressed: busy || pages.isEmpty ? null : make,
                 icon: const Icon(Icons.picture_as_pdf),
-                label: Text(busy ? 'Ban raha hai…' : 'PDF banayein & Save'),
+                label: Text(busy ? 'Creating…' : 'Make PDF & Save'),
               ),
             ),
           ]),
@@ -362,7 +362,7 @@ class _PdfConvertToolState extends State<PdfConvertTool> {
       doc.dispose();
       if (mounted) {
         showActionFeedback(context, FeedbackKind.add,
-            message: '$total pages mil gaye');
+            message: '$total pages found');
       }
     } catch (e) {
       if (mounted) err(context, e);
@@ -387,14 +387,14 @@ class _PdfConvertToolState extends State<PdfConvertTool> {
         }
         if (!mounted) return;
         showActionFeedback(context, FeedbackKind.image,
-            message: '${pages.length} images ban gayi');
+            message: '${pages.length} images created');
         await Future<void>.delayed(const Duration(milliseconds: 600));
         await Share.shareXFiles(files);
         if (mounted) showActionFeedback(context, FeedbackKind.save);
       } else if (widget.mode == ConvertMode.longImage) {
         final pages = await renderPages(bytes!, 120);
         final decoded = pages.map(img.decodePng).whereType<img.Image>().toList();
-        if (decoded.isEmpty) throw 'Page image nahi bani';
+        if (decoded.isEmpty) throw 'Could not create the page image';
         final w = decoded.map((e) => e.width).reduce(math.max);
         final h = decoded.fold<int>(0, (s, e) => s + e.height);
         final canvas = img.Image(width: w, height: h);
@@ -408,7 +408,7 @@ class _PdfConvertToolState extends State<PdfConvertTool> {
         final f = await writeBytes('$base-long.jpg', jpg);
         if (!mounted) return;
         showActionFeedback(context, FeedbackKind.image,
-            message: 'Long image ban gayi');
+            message: 'Long image created');
         await Future<void>.delayed(const Duration(milliseconds: 600));
         if (mounted) await saveFileFlow(context, f);
         if (mounted) showActionFeedback(context, FeedbackKind.save);
@@ -439,9 +439,9 @@ class _PdfConvertToolState extends State<PdfConvertTool> {
         final after = await file.length();
         if (!mounted) return;
         setState(() => result =
-            'Pehle: ${fmt(bytes!.length)}  →  Ab: ${fmt(after)}');
+            'Before: ${fmt(bytes!.length)}  →  Now: ${fmt(after)}');
         showActionFeedback(context, FeedbackKind.compress,
-            message: 'Compress ho gaya');
+            message: 'Compressed');
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: Text('Size: ${fmt(bytes!.length)} → ${fmt(after)}')));
         await Future<void>.delayed(const Duration(milliseconds: 700));
@@ -478,20 +478,20 @@ class _PdfConvertToolState extends State<PdfConvertTool> {
                   ),
               ]),
               const SizedBox(height: 8),
-              const Text('Har page ki alag PNG image banegi.',
+              const Text('Each page becomes a separate PNG image.',
                   style: TextStyle(color: kMuted)),
             ],
             if (widget.mode == ConvertMode.longImage)
-              const Text('Saare pages ek lambi image me jud jayenge.',
+              const Text('All pages join into one long image.',
                   style: TextStyle(color: kMuted)),
             if (widget.mode == ConvertMode.compress) ...[
-              const Text('Kitna compress karna hai?',
+              const Text('How much compression?',
                   style: TextStyle(fontWeight: FontWeight.w800)),
               Wrap(spacing: 8, children: [
                 for (final (i, label) in [
-                  (0, 'Zyada chhota'),
-                  (1, 'Beech wala'),
-                  (2, 'Quality achhi')
+                  (0, 'Smallest size'),
+                  (1, 'Balanced'),
+                  (2, 'Best quality')
                 ])
                   ChoiceChip(
                     label: Text(label),
@@ -505,7 +505,7 @@ class _PdfConvertToolState extends State<PdfConvertTool> {
               ]),
               const SizedBox(height: 8),
               const Text(
-                  'Dhyaan do: compress ke baad PDF ka text select nahi hoga, pages photo ban jayenge.',
+                  'Note: after compression the PDF text will not be selectable; pages become images.',
                   style: TextStyle(color: kMuted)),
               if (result != null) ...[
                 const SizedBox(height: 12),
@@ -522,7 +522,7 @@ class _PdfConvertToolState extends State<PdfConvertTool> {
               icon: Icon(widget.mode == ConvertMode.compress
                   ? Icons.compress
                   : Icons.image),
-              label: Text(busy ? 'Ho raha hai…' : '$title karo & Save'),
+              label: Text(busy ? 'Working…' : '$title & Save'),
             ),
           ]),
         ),
@@ -550,7 +550,7 @@ class _StampToolState extends State<StampTool> {
   double rotation = -35;
   Color wmColor = const Color(0xFF7A7390);
   // page numbers
-  String position = 'Neeche beech me';
+  String position = 'Bottom centre';
   String format = '1 / N';
   int startAt = 1;
   double numSize = 12;
@@ -571,7 +571,7 @@ class _StampToolState extends State<StampTool> {
       doc.dispose();
       if (mounted) {
         showActionFeedback(context, FeedbackKind.add,
-            message: '$total pages mil gaye');
+            message: '$total pages found');
       }
     } catch (e) {
       if (mounted) err(context, e);
@@ -613,7 +613,7 @@ class _StampToolState extends State<StampTool> {
         }
         if (!mounted) return;
         showActionFeedback(context, FeedbackKind.watermark,
-            message: 'Watermark lag gaya');
+            message: 'Watermark added');
         await Future<void>.delayed(const Duration(milliseconds: 600));
         // Custom watermark lag chuka; default naam bhi chahiye agar custom alag hai.
         final file = await writePdf(out, '$base-watermark',
@@ -628,12 +628,12 @@ class _StampToolState extends State<StampTool> {
             '1' => '${startAt + i}',
             _ => '${startAt + i} / ${startAt + out.pages.count - 1}',
           };
-          final align = position.contains('daayein')
+          final align = position.contains('right')
               ? PdfTextAlignment.right
-              : position.contains('baayein')
+              : position.contains('left')
                   ? PdfTextAlignment.left
                   : PdfTextAlignment.center;
-          final y = position.startsWith('Upar') ? 18.0 : size.height - 18 - numSize - 8;
+          final y = position.startsWith('Top') ? 18.0 : size.height - 18 - numSize - 8;
           page.graphics.drawString(
             label,
             PdfStandardFont(PdfFontFamily.helvetica, numSize),
@@ -644,7 +644,7 @@ class _StampToolState extends State<StampTool> {
         }
         if (!mounted) return;
         showActionFeedback(context, FeedbackKind.page,
-            message: 'Page number lag gaye');
+            message: 'Page numbers added');
         await Future<void>.delayed(const Duration(milliseconds: 600));
         if (mounted) await savePdf(context, out, '$base-numbered');
       }
@@ -667,9 +667,9 @@ class _StampToolState extends State<StampTool> {
               TextField(
                   controller: text,
                   decoration: const InputDecoration(
-                      labelText: 'Watermark me kya likha ho')),
+                      labelText: 'Watermark text')),
               const SizedBox(height: 8),
-              Text('Halkaapan: ${(opacity * 100).round()}%',
+              Text('Opacity: ${(opacity * 100).round()}%',
                   style: const TextStyle(fontWeight: FontWeight.w700)),
               Slider(
                   value: opacity,
@@ -683,14 +683,14 @@ class _StampToolState extends State<StampTool> {
                   min: 18,
                   max: 72,
                   onChanged: (v) => setState(() => wmSize = v)),
-              Text('Ghoomav: ${rotation.round()}°',
+              Text('Rotation: ${rotation.round()}°',
                   style: const TextStyle(fontWeight: FontWeight.w700)),
               Slider(
                   value: rotation,
                   min: -60,
                   max: 60,
                   onChanged: (v) => setState(() => rotation = v)),
-              const Text('Rang',
+              const Text('Colour',
                   style: TextStyle(fontWeight: FontWeight.w700)),
               Wrap(spacing: 10, children: [
                 for (final c in [
@@ -716,15 +716,15 @@ class _StampToolState extends State<StampTool> {
                   ),
               ]),
             ] else ...[
-              const Text('Kahan lage number?',
+              const Text('Where should the number go?',
                   style: TextStyle(fontWeight: FontWeight.w800)),
               Wrap(spacing: 8, children: [
                 for (final p in [
-                  'Neeche beech me',
-                  'Neeche daayein',
-                  'Neeche baayein',
-                  'Upar beech me',
-                  'Upar daayein',
+                  'Bottom centre',
+                  'Bottom right',
+                  'Bottom left',
+                  'Top centre',
+                  'Top right',
                 ])
                   ChoiceChip(
                       label: Text(p),
@@ -743,7 +743,7 @@ class _StampToolState extends State<StampTool> {
               ]),
               const SizedBox(height: 12),
               Row(children: [
-                const Text('Pehla number: ',
+                const Text('First number: ',
                     style: TextStyle(fontWeight: FontWeight.w700)),
                 IconButton(
                     icon: const Icon(Icons.remove_circle_outline),
@@ -769,10 +769,10 @@ class _StampToolState extends State<StampTool> {
               onPressed: busy || bytes == null ? null : run,
               icon: Icon(isWm ? Icons.water_drop : Icons.pin),
               label: Text(busy
-                  ? 'Ho raha hai…'
+                  ? 'Working…'
                   : isWm
-                      ? 'Watermark lagao & Save'
-                      : 'Number lagao & Save'),
+                      ? 'Add watermark & Save'
+                      : 'Add numbers & Save'),
             ),
           ]),
         ),

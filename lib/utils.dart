@@ -152,28 +152,24 @@ Future<void> saveFileFlow(BuildContext context, File file) async {
                     fontSize: 16, fontWeight: FontWeight.w800)),
             const SizedBox(height: 4),
             Text(
-                AppSettings.t('File app me save ho gayi hai. Ab kya karein?',
-                    'Saved in the app. What next?'),
+                'Saved in the app. What next?',
                 style: const TextStyle(color: Colors.black54)),
             const SizedBox(height: 14),
             FilledButton.icon(
               onPressed: () => Navigator.pop(ctx, 'folder'),
               icon: const Icon(Icons.folder_open),
-              label: Text(AppSettings.t(
-                  'Phone ke folder me save karo', 'Save to a phone folder')),
+              label: Text('Save to a phone folder'),
             ),
             const SizedBox(height: 10),
             OutlinedButton.icon(
               onPressed: () => Navigator.pop(ctx, 'share'),
               icon: const Icon(Icons.share),
-              label: Text(AppSettings.t('Share karo', 'Share')),
+              label: Text('Share'),
             ),
             const SizedBox(height: 10),
             TextButton(
               onPressed: () => Navigator.pop(ctx, 'keep'),
-              child: Text(AppSettings.t(
-                  'Sirf app me rakho (Recent me milegi)',
-                  'Keep in app only (see Recent)')),
+              child: Text('Keep in app only (see Recent)'),
             ),
           ],
         ),
@@ -193,7 +189,7 @@ Future<void> saveFileFlow(BuildContext context, File file) async {
       await XFile.fromData(bytes, name: name).saveTo(loc.path);
       if (context.mounted) {
         showActionFeedback(context, FeedbackKind.save,
-            message: AppSettings.t('Phone me save ho gaya', 'Saved to phone'));
+            message: 'Saved to phone');
       }
     } else if (choice == 'share') {
       await Share.shareXFiles([XFile(file.path)]);

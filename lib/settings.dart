@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// App ki saari settings, phone me save rehti hain (offline).
+/// App settings, saved on the phone (offline). UI language is English.
 class AppSettings {
   static final watermarkOn = ValueNotifier<bool>(true);
   static final soundOn = ValueNotifier<bool>(true);
   static final animationOn = ValueNotifier<bool>(true);
-  static final hindi = ValueNotifier<bool>(true);
+
+  /// Kept for compatibility; the UI is English-only, so this stays false
+  /// and there is no language toggle in Settings.
+  static final hindi = ValueNotifier<bool>(false);
   static final appLockOn = ValueNotifier<bool>(false);
   static bool _loaded = false;
 
@@ -18,7 +21,7 @@ class AppSettings {
       watermarkOn.value = p.getBool('watermark') ?? true;
       soundOn.value = p.getBool('sound') ?? true;
       animationOn.value = p.getBool('animation') ?? true;
-      hindi.value = p.getBool('hindi') ?? true;
+      hindi.value = false; // English UI (ignore any old saved value)
       appLockOn.value = p.getBool('appLock') ?? false;
     } catch (_) {}
   }
@@ -33,9 +36,9 @@ class AppSettings {
   static void setWatermark(bool v) { watermarkOn.value = v; _save('watermark', v); }
   static void setSound(bool v) { soundOn.value = v; _save('sound', v); }
   static void setAnimation(bool v) { animationOn.value = v; _save('animation', v); }
-  static void setHindi(bool v) { hindi.value = v; _save('hindi', v); }
+  static void setHindi(bool v) { hindi.value = false; _save('hindi', false); }
   static void setAppLock(bool v) { appLockOn.value = v; _save('appLock', v); }
 
-  /// Hindi / English label.
-  static String t(String hi, String en) => hindi.value ? hi : en;
+  /// English label (the Hindi argument is ignored; UI is English-only).
+  static String t(String hi, String en) => en;
 }

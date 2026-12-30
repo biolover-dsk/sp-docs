@@ -9,6 +9,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 import 'errors.dart';
 import 'feedback.dart';
@@ -24,16 +25,60 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  Widget _tile(String hi, String en, String subHi, String subEn,
-      ValueNotifier<bool> v, void Function(bool) set, IconData icon) {
+  final _geminiKey = TextEditingController();
+  bool _geminiSaved = false;
+  bool _showKey = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadGeminiKey();
+  }
+
+  Future<void> _loadGeminiKey() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final key = p.getString('gemini_key') ?? '';
+      if (!mounted) return;
+      setState(() {
+        _geminiKey.text = key;
+        _geminiSaved = key.trim().isNotEmpty;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _saveGeminiKey() async {
+    final key = _geminiKey.text.trim();
+    try {
+      final p = await SharedPreferences.getInstance();
+      if (key.isEmpty) {
+        await p.remove('gemini_key');
+      } else {
+        await p.setString('gemini_key', key);
+      }
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() => _geminiSaved = key.isNotEmpty);
+    showActionFeedback(context, FeedbackKind.save,
+        message: key.isEmpty ? 'Gemini key removed' : 'Gemini key saved');
+  }
+
+  @override
+  void dispose() {
+    _geminiKey.dispose();
+    super.dispose();
+  }
+
+  Widget _tile(String title, String subtitle, ValueNotifier<bool> v,
+      void Function(bool) set, IconData icon) {
     return ValueListenableBuilder<bool>(
       valueListenable: v,
       builder: (_, on, __) => Card(
         child: SwitchListTile(
           secondary: Icon(icon, color: kPrimary),
-          title: Text(AppSettings.t(hi, en),
+          title: Text(title,
               style: const TextStyle(fontWeight: FontWeight.w700, color: kInk)),
-          subtitle: Text(AppSettings.t(subHi, subEn)),
+          subtitle: Text(subtitle),
           value: on,
           onChanged: (x) {
             set(x);
@@ -48,35 +93,80 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(AppSettings.t('Settings', 'Settings'))),
+      appBar: AppBar(title: const Text('Settings')),
       body: PastelBackground(
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            _tile('Watermark', 'Watermark', 'Har PDF par SHUBHAM KUMAWAT',
-                'SHUBHAM KUMAWAT on every PDF', AppSettings.watermarkOn,
-                AppSettings.setWatermark, Icons.water_drop),
-            _tile('Sound', 'Sound', 'Halki sound har kaam par',
-                'Light sound on every action', AppSettings.soundOn,
+            _tile('Watermark', 'SHUBHAM KUMAWAT on every PDF',
+                AppSettings.watermarkOn, AppSettings.setWatermark,
+                Icons.water_drop),
+            _tile('Sound', 'Light sound on every action', AppSettings.soundOn,
                 AppSettings.setSound, Icons.volume_up),
-            _tile('Animation', 'Animation', 'Har kaam par chhoti animation',
-                'Small animation on every action', AppSettings.animationOn,
-                AppSettings.setAnimation, Icons.auto_awesome),
-            _tile('Hindi bhasha', 'Hindi language', 'Band = English labels',
-                'Off = English labels', AppSettings.hindi,
-                AppSettings.setHindi, Icons.language),
-            _tile('App lock', 'App lock',
-                'Fingerprint / PIN se app khulega',
-                'Open app with fingerprint / PIN', AppSettings.appLockOn,
-                AppSettings.setAppLock, Icons.fingerprint),
+            _tile('Animation', 'Small animation on every action',
+                AppSettings.animationOn, AppSettings.setAnimation,
+                Icons.auto_awesome),
+            _tile('App lock', 'Open app with fingerprint / PIN',
+                AppSettings.appLockOn, AppSettings.setAppLock,
+                Icons.fingerprint),
             const SizedBox(height: 14),
             Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(children: [
+                      Icon(Icons.auto_awesome, color: kPrimary),
+                      SizedBox(width: 8),
+                      Text('Gemini API key',
+                          style: TextStyle(
+                              fontWeight: FontWeight.w700, color: kInk)),
+                    ]),
+                    const SizedBox(height: 6),
+                    Text(
+                      _geminiSaved
+                          ? 'Saved. Reader AI features (summary, flashcards, chat, translation) will use Gemini.'
+                          : 'Optional. Add your own Gemini API key for Reader AI features. Without it, offline study tools still work.',
+                      style: const TextStyle(color: kMuted, height: 1.35),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _geminiKey,
+                      obscureText: !_showKey,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      decoration: InputDecoration(
+                        labelText: 'Gemini API key',
+                        hintText: 'Paste Gemini API key',
+                        prefixIcon: const Icon(Icons.key),
+                        suffixIcon: IconButton(
+                          icon: Icon(_showKey
+                              ? Icons.visibility_off
+                              : Icons.visibility),
+                          onPressed: () =>
+                              setState(() => _showKey = !_showKey),
+                        ),
+                      ),
+                      onSubmitted: (_) => _saveGeminiKey(),
+                    ),
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      onPressed: _saveGeminiKey,
+                      icon: const Icon(Icons.save),
+                      label: const Text('Save Gemini key'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            const Card(
               child: ListTile(
-                leading: const Icon(Icons.cloud_off, color: kPrimary),
-                title: Text(AppSettings.t('Poora offline', 'Fully offline')),
-                subtitle: Text(AppSettings.t(
-                    'Sab tools bina internet chalte hain. OCR/TTS ki language data pehli baar phone se aa sakti hai.',
-                    'All tools work without internet. OCR/TTS language data may download once.')),
+                leading: Icon(Icons.cloud_off, color: kPrimary),
+                title: Text('Fully offline'),
+                subtitle: Text(
+                    'All tools work without internet. OCR/TTS language data may download once.'),
               ),
             ),
             const Padding(
@@ -127,9 +217,7 @@ class _LockGateState extends State<LockGate> {
     try {
       final auth = LocalAuthentication();
       final ok = await auth.authenticate(
-        localizedReason: AppSettings.t(
-            'SP Docs kholne ke liye fingerprint / PIN do',
-            'Use fingerprint / PIN to open SP Docs'),
+        localizedReason: 'Use fingerprint / PIN to open SP Docs',
         options: const AuthenticationOptions(stickyAuth: true),
       );
       if (mounted) {
@@ -156,15 +244,14 @@ class _LockGateState extends State<LockGate> {
             children: [
               const Icon(Icons.lock, size: 72, color: kPrimary),
               const SizedBox(height: 14),
-              Text(AppSettings.t('App band hai', 'App is locked'),
+              Text('App is locked',
                   style: const TextStyle(
                       fontSize: 20, fontWeight: FontWeight.w800, color: kInk)),
               const SizedBox(height: 18),
               FilledButton.icon(
                 onPressed: _unlock,
                 icon: const Icon(Icons.fingerprint),
-                label: Text(AppSettings.t('Fingerprint / PIN se kholo',
-                    'Unlock with fingerprint / PIN')),
+                label: Text('Unlock with fingerprint / PIN'),
               ),
             ],
           ),
@@ -203,7 +290,7 @@ class _BatchToolState extends State<BatchTool> {
     if (picked.isEmpty) return;
     setState(() => files.addAll(picked));
     showActionFeedback(context, FeedbackKind.add,
-        message: '${picked.length} file add ho gayi');
+        message: '${picked.length} file(s) added');
   }
 
   Future<void> _run() async {
@@ -216,7 +303,7 @@ class _BatchToolState extends State<BatchTool> {
       return;
     }
     setState(() => busy = true);
-    final progress = ProgressBox()..show(context, 'Batch chal raha hai…');
+    final progress = ProgressBox()..show(context, 'Batch is running…');
     final done = <XFile>[];
     final failed = <String>[];
     try {
@@ -267,12 +354,11 @@ class _BatchToolState extends State<BatchTool> {
       progress.close(context);
       if (mounted) {
         showActionFeedback(context, FeedbackKind.success,
-            message: '${done.length} file taiyaar');
+            message: '${done.length} file(s) ready');
         if (failed.isNotEmpty) {
           await showError(context,
               'invalid pdf: ${failed.join(', ')}',
-              title: AppSettings.t(
-                  'Ye files nahi hui', 'These files failed'));
+              title: 'These files failed');
         }
         if (done.isNotEmpty) await Share.shareXFiles(done);
       }
@@ -287,23 +373,21 @@ class _BatchToolState extends State<BatchTool> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Batch — ek saath kai PDF')),
+      appBar: AppBar(title: const Text('Batch — many PDFs at once')),
       body: PastelBackground(
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
             Text(
-                AppSettings.t(
-                    'Kai PDF chuno, ek hi kaam sab par ek saath hoga.',
-                    'Pick many PDFs, one job runs on all of them.'),
+                'Pick many PDFs, one job runs on all of them.',
                 style: const TextStyle(color: kMuted, height: 1.45)),
             const SizedBox(height: 14),
             OutlinedButton.icon(
               onPressed: busy ? null : _pick,
               icon: const Icon(Icons.library_add),
               label: Text(files.isEmpty
-                  ? AppSettings.t('PDF files chunein', 'Pick PDF files')
-                  : '${files.length} files chuni gayi'),
+                  ? 'Pick PDF files'
+                  : '${files.length} files selected'),
             ),
             const SizedBox(height: 12),
             Wrap(
@@ -328,9 +412,7 @@ class _BatchToolState extends State<BatchTool> {
                 controller: _pass,
                 obscureText: true,
                 decoration: InputDecoration(
-                    labelText: AppSettings.t(
-                        'Sab par yahi password lagega',
-                        'Same password for all'),
+                    labelText: 'Same password for all',
                     border: const OutlineInputBorder()),
               ),
             ],
@@ -353,8 +435,8 @@ class _BatchToolState extends State<BatchTool> {
               onPressed: busy ? null : _run,
               icon: const Icon(Icons.play_arrow),
               label: Text(busy
-                  ? AppSettings.t('Chal raha hai…', 'Working…')
-                  : AppSettings.t('Sab par chalao', 'Run on all')),
+                  ? 'Working…'
+                  : 'Run on all'),
             ),
           ],
         ),
@@ -393,8 +475,8 @@ class _OcrToolState extends State<OcrTool> {
           showActionFeedback(context,
               text.isEmpty ? FeedbackKind.error : FeedbackKind.success,
               message: text.isEmpty
-                  ? AppSettings.t('Text nahi mila', 'No text found')
-                  : AppSettings.t('Text mil gaya', 'Text found'));
+                  ? 'No text found'
+                  : 'Text found');
         }
       } finally {
         await recognizer.close();
@@ -446,21 +528,19 @@ class _OcrToolState extends State<OcrTool> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('OCR — photo se text')),
+      appBar: AppBar(title: const Text('OCR — text from photo')),
       body: PastelBackground(
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
             Text(
-                AppSettings.t(
-                    'Photo ya scan se likha hua text nikalo. Hindi (Devanagari) bhi chalega. Pehli baar language data phone se aa sakta hai, phir offline.',
-                    'Extract text from a photo/scan. Hindi (Devanagari) supported. Language data may download once, then offline.'),
+                'Extract text from a photo/scan. Hindi (Devanagari) supported. Language data may download once, then offline.',
                 style: const TextStyle(color: kMuted, height: 1.45)),
             const SizedBox(height: 12),
             Row(
               children: [
                 ChoiceChip(
-                  label: const Text('हिन्दी'),
+                  label: const Text('Hindi'),
                   selected: hindi,
                   onSelected: (_) => setState(() => hindi = true),
                 ),
@@ -479,7 +559,7 @@ class _OcrToolState extends State<OcrTool> {
                   child: FilledButton.icon(
                     onPressed: busy ? null : () => _run(ImageSource.camera),
                     icon: const Icon(Icons.photo_camera),
-                    label: Text(AppSettings.t('Photo lo', 'Take photo')),
+                    label: Text('Take photo'),
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -487,7 +567,7 @@ class _OcrToolState extends State<OcrTool> {
                   child: OutlinedButton.icon(
                     onPressed: busy ? null : () => _run(ImageSource.gallery),
                     icon: const Icon(Icons.photo_library),
-                    label: Text(AppSettings.t('Gallery se lo', 'From gallery')),
+                    label: Text('From gallery'),
                   ),
                 ),
               ],
@@ -514,12 +594,11 @@ class _OcrToolState extends State<OcrTool> {
                         await Clipboard.setData(ClipboardData(text: text));
                         if (context.mounted) {
                           showActionFeedback(context, FeedbackKind.save,
-                              message: AppSettings.t(
-                                  'Copy ho gaya', 'Copied'));
+                              message: 'Copied');
                         }
                       },
                       icon: const Icon(Icons.copy),
-                      label: Text(AppSettings.t('Copy', 'Copy')),
+                      label: Text('Copy'),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -527,7 +606,7 @@ class _OcrToolState extends State<OcrTool> {
                     child: FilledButton.icon(
                       onPressed: _savePdf,
                       icon: const Icon(Icons.picture_as_pdf),
-                      label: Text(AppSettings.t('PDF banao', 'Make PDF')),
+                      label: Text('Make PDF'),
                     ),
                   ),
                 ],
@@ -574,8 +653,7 @@ class _ReadAloudToolState extends State<ReadAloudTool> {
       if (extracted.trim().isEmpty) {
         if (mounted) {
           await showError(context, 'empty text',
-              title: AppSettings.t('Text nahi mila',
-                  'No text found — scanned PDF par pehle OCR chalao'));
+              title: 'No text found — run OCR first on a scanned PDF');
         }
         return;
       }
@@ -586,7 +664,7 @@ class _ReadAloudToolState extends State<ReadAloudTool> {
         _chunk = 0;
       });
       showActionFeedback(context, FeedbackKind.text,
-          message: AppSettings.t('PDF taiyaar hai', 'PDF ready'));
+          message: 'PDF ready');
     } catch (e) {
       if (mounted) await showError(context, e);
     }
@@ -637,7 +715,7 @@ class _ReadAloudToolState extends State<ReadAloudTool> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Read aloud — PDF suno')),
+      appBar: AppBar(title: const Text('Read aloud')),
       body: PastelBackground(
         child: ListView(
           padding: const EdgeInsets.all(16),
@@ -646,14 +724,14 @@ class _ReadAloudToolState extends State<ReadAloudTool> {
               onPressed: _pick,
               icon: const Icon(Icons.upload_file),
               label: Text(name.isEmpty
-                  ? AppSettings.t('PDF chunein', 'Pick a PDF')
+                  ? 'Pick a PDF'
                   : name),
             ),
             const SizedBox(height: 12),
             Row(
               children: [
                 ChoiceChip(
-                  label: const Text('हिन्दी awaaz'),
+                  label: const Text('Hindi voice'),
                   selected: hindi,
                   onSelected: (_) => setState(() => hindi = true),
                 ),
@@ -672,17 +750,17 @@ class _ReadAloudToolState extends State<ReadAloudTool> {
                 FilledButton.icon(
                   onPressed: text.isEmpty || playing ? null : _play,
                   icon: const Icon(Icons.play_arrow),
-                  label: Text(AppSettings.t('Sunao', 'Play')),
+                  label: Text('Play'),
                 ),
                 OutlinedButton.icon(
                   onPressed: playing ? _pause : null,
                   icon: const Icon(Icons.pause),
-                  label: Text(AppSettings.t('Roko', 'Pause')),
+                  label: Text('Pause'),
                 ),
                 OutlinedButton.icon(
                   onPressed: text.isEmpty ? null : _stop,
                   icon: const Icon(Icons.stop),
-                  label: Text(AppSettings.t('Band', 'Stop')),
+                  label: Text('Stop'),
                 ),
               ],
             ),
@@ -755,8 +833,7 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
       await _load();
       if (mounted) {
         showActionFeedback(context, FeedbackKind.lock,
-            message: AppSettings.t(
-                'Private folder me gaya', 'Moved to private folder'));
+            message: 'Moved to private folder');
       }
     } catch (e) {
       if (mounted) await showError(context, e);
@@ -774,24 +851,19 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
             Card(
               child: ListTile(
                 leading: const Icon(Icons.lock, color: kPrimary),
-                title: Text(AppSettings.t(
-                    'Ye folder app ke andar chhupa hai',
-                    'Hidden inside the app')),
-                subtitle: Text(AppSettings.t(
-                    'Gallery/file manager me nahi dikhega. Note: ye encrypted nahi hai — app lock on karna aur surakshit rahega.',
-                    'Not visible in gallery/file manager. Note: not encrypted — turn on app lock for safety.')),
+                title: Text('Hidden inside the app'),
+                subtitle: Text('Not visible in gallery/file manager. Note: not encrypted — turn on app lock for safety.'),
               ),
             ),
             const SizedBox(height: 14),
             FilledButton.icon(
               onPressed: _add,
               icon: const Icon(Icons.add),
-              label: Text(AppSettings.t(
-                  'PDF private folder me dalo', 'Add PDF to private folder')),
+              label: Text('Add PDF to private folder'),
             ),
             const SizedBox(height: 14),
             if (files.isEmpty)
-              Text(AppSettings.t('Abhi khaali hai', 'Empty for now'),
+              Text('Empty for now',
                   style: const TextStyle(color: kMuted)),
             for (final f in files)
               Card(
@@ -820,14 +892,13 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
                     itemBuilder: (_) => [
                       PopupMenuItem(
                           value: 'share',
-                          child: Text(AppSettings.t('Share', 'Share'))),
+                          child: Text('Share')),
                       PopupMenuItem(
                           value: 'save',
-                          child: Text(AppSettings.t(
-                              'Phone me save', 'Save to phone'))),
+                          child: Text('Save to phone')),
                       PopupMenuItem(
                           value: 'delete',
-                          child: Text(AppSettings.t('Hatao', 'Delete'))),
+                          child: Text('Delete')),
                     ],
                   ),
                 ),

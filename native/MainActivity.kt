@@ -1,6 +1,11 @@
-// Part 9: Gallery (MediaStore) me JPG save + image open.
-// NOTE: Is file me package line NAHI hai — workflow generated MainActivity.kt
-// ki package line iske upar jod kar splice karta hai.
+// Native channels for SP Docs:
+//  - pdf_tools_shubh/gallery : save JPG to Gallery (MediaStore) + open image
+//  - pdftools/share          : direct share to WhatsApp / Telegram
+//  - pdftools/openwith       : PDF opened with SP Docs (VIEW intent) -> bytes
+// NOTE: No package line in this file — the workflow splices the generated
+// MainActivity.kt package line above this content.
+import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Intent
 import android.media.MediaScannerConnection
@@ -8,6 +13,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -15,17 +22,24 @@ import java.io.File
 import java.io.FileOutputStream
 
 class MainActivity : FlutterFragmentActivity() {
+    private var openWithChannel: MethodChannel? = null
+    private var pendingPdfUri: Uri? = null
+    private var pendingPdfName: String? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pdf_tools_shubh/gallery")
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+
+        // ---- Gallery ----
+        MethodChannel(messenger, "pdf_tools_shubh/gallery")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "saveImage" -> {
                         try {
                             val bytes = call.argument<ByteArray>("bytes")
-                                ?: throw IllegalArgumentException("bytes nahi mile")
+                                ?: throw IllegalArgumentException("bytes missing")
                             val name = call.argument<String>("name") ?: "image.jpg"
-                            val folder = call.argument<String>("folder") ?: "PDF Tools"
+                            val folder = call.argument<String>("folder") ?: "SP Docs"
                             result.success(saveImage(bytes, name, folder))
                         } catch (e: Exception) {
                             result.error("SAVE_FAILED", e.message, null)
@@ -34,7 +48,7 @@ class MainActivity : FlutterFragmentActivity() {
                     "open" -> {
                         try {
                             val uri = call.argument<String>("uri")
-                                ?: throw IllegalArgumentException("uri nahi mila")
+                                ?: throw IllegalArgumentException("uri missing")
                             openImage(uri)
                             result.success(true)
                         } catch (e: Exception) {
@@ -44,15 +58,196 @@ class MainActivity : FlutterFragmentActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        // ---- Direct share (WhatsApp / Telegram) ----
+        MethodChannel(messenger, "pdftools/share")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "shareTo" -> {
+                        try {
+                            val app = call.argument<String>("app") ?: ""
+                            val paths = call.argument<List<String>>("paths")
+                                ?: emptyList()
+                            val mime = call.argument<String>("mime")
+                                ?: "application/pdf"
+                            val text = call.argument<String>("text")
+                            result.success(shareTo(app, paths, mime, text))
+                        } catch (e: Exception) {
+                            result.error("SHARE_FAILED", e.message, null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        // ---- Open with SP Docs (VIEW pdf intent) ----
+        openWithChannel = MethodChannel(messenger, "pdftools/openwith")
+        openWithChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getInitialPdf" -> {
+                    val uri = pendingPdfUri
+                    val name = pendingPdfName
+                    pendingPdfUri = null
+                    pendingPdfName = null
+                    if (uri == null) {
+                        result.success(null)
+                    } else {
+                        readPdfAsync(uri, name) { payload ->
+                            result.success(payload)
+                        }
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+        // Cold start from a VIEW intent: stash it for getInitialPdf.
+        captureViewIntent(intent)
     }
 
-    /// JPG ko Pictures/PDF Tools/<folder>/ me save karta hai, Gallery me dikhta hai.
-    /// Android 10+ : MediaStore (permission nahi chahiye).
-    /// Purana Android: Pictures folder me file + MediaScanner.
-    /// Return: content:// uri (ya purane par file path).
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val uri = viewPdfUri(intent) ?: return
+        val name = displayName(uri)
+        val channel = openWithChannel
+        if (channel == null) {
+            pendingPdfUri = uri
+            pendingPdfName = name
+        } else {
+            readPdfAsync(uri, name) { payload ->
+                if (payload != null) {
+                    channel.invokeMethod("onPdfOpened", payload)
+                }
+            }
+        }
+    }
+
+    private fun captureViewIntent(intent: Intent?) {
+        val uri = viewPdfUri(intent) ?: return
+        pendingPdfUri = uri
+        pendingPdfName = displayName(uri)
+    }
+
+    private fun viewPdfUri(intent: Intent?): Uri? {
+        if (intent == null || intent.action != Intent.ACTION_VIEW) return null
+        return intent.data
+    }
+
+    private fun displayName(uri: Uri): String {
+        try {
+            contentResolver.query(
+                uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val n = cursor.getString(idx)
+                        if (!n.isNullOrBlank()) return n
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Fall through to the URI segment.
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "document.pdf"
+    }
+
+    /// Reads the PDF bytes off the main thread, then calls back on it
+    /// with {name, bytes} (or null when unreadable).
+    private fun readPdfAsync(
+        uri: Uri,
+        name: String?,
+        callback: (Map<String, Any>?) -> Unit
+    ) {
+        Thread {
+            val payload: Map<String, Any>? = try {
+                val bytes = contentResolver.openInputStream(uri)?.use {
+                    it.readBytes()
+                }
+                if (bytes == null || bytes.isEmpty()) null
+                else mapOf(
+                    "name" to (name ?: "document.pdf"),
+                    "bytes" to bytes
+                )
+            } catch (_: Exception) {
+                null
+            }
+            runOnUiThread { callback(payload) }
+        }.start()
+    }
+
+    /// Shares files straight into WhatsApp / Telegram via FileProvider.
+    /// Returns false when the app is not installed, so Dart can fall back
+    /// to the system share sheet.
+    private fun shareTo(
+        app: String,
+        paths: List<String>,
+        mime: String,
+        text: String?
+    ): Boolean {
+        if (paths.isEmpty()) return false
+        val packages = when (app.lowercase()) {
+            "whatsapp" -> listOf("com.whatsapp", "com.whatsapp.w4b")
+            "telegram" -> listOf(
+                "org.telegram.messenger",
+                "org.telegram.messenger.web",
+                "org.thunderdog.challegram"
+            )
+            else -> return false
+        }
+        val authority = "$packageName.fileprovider"
+        val uris = ArrayList<Uri>()
+        for (path in paths) {
+            val file = File(path)
+            if (file.exists()) {
+                uris.add(FileProvider.getUriForFile(this, authority, file))
+            }
+        }
+        if (uris.isEmpty()) return false
+
+        for (pkg in packages) {
+            if (packageManager.getLaunchIntentForPackage(pkg) == null) continue
+            val intent = if (uris.size == 1) {
+                Intent(Intent.ACTION_SEND).apply {
+                    putExtra(Intent.EXTRA_STREAM, uris[0])
+                }
+            } else {
+                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                }
+            }
+            intent.apply {
+                type = mime
+                setPackage(pkg)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (!text.isNullOrBlank()) {
+                    putExtra(Intent.EXTRA_SUBJECT, text)
+                    putExtra(Intent.EXTRA_TEXT, text)
+                }
+                // ClipData carries the URI grant to the target app.
+                val clip = ClipData.newUri(contentResolver, text ?: "SP Docs", uris[0])
+                for (i in 1 until uris.size) {
+                    clip.addItem(ClipData.Item(uris[i]))
+                }
+                clipData = clip
+            }
+            try {
+                startActivity(intent)
+                return true
+            } catch (_: ActivityNotFoundException) {
+                // Try the next package variant.
+            }
+        }
+        return false
+    }
+
+    /// Saves a JPG to Pictures/SP Docs/<folder>/ so it shows in Gallery.
+    /// Android 10+: MediaStore (no permission needed).
+    /// Older Android: Pictures folder file + MediaScanner.
+    /// Returns a content:// uri (or a file path on old Android).
     private fun saveImage(bytes: ByteArray, name: String, folder: String): String {
         val safeName = if (name.lowercase().endsWith(".jpg") || name.lowercase().endsWith(".jpeg")) name else "$name.jpg"
-        val relPath = "Pictures/PDF Tools/$folder"
+        val relPath = "Pictures/SP Docs/$folder"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, safeName)
@@ -62,9 +257,9 @@ class MainActivity : FlutterFragmentActivity() {
             }
             val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             val uri = contentResolver.insert(collection, values)
-                ?: throw IllegalStateException("Gallery me jagah nahi bani")
+                ?: throw IllegalStateException("Could not create Gallery entry")
             contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-                ?: throw IllegalStateException("Gallery me likh nahi paye")
+                ?: throw IllegalStateException("Could not write to Gallery")
             values.clear()
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
             contentResolver.update(uri, values, null, null)
@@ -72,7 +267,7 @@ class MainActivity : FlutterFragmentActivity() {
         } else {
             @Suppress("DEPRECATION")
             val base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
-            val dir = File(base, "PDF Tools/$folder")
+            val dir = File(base, "SP Docs/$folder")
             if (!dir.exists()) dir.mkdirs()
             val file = File(dir, safeName)
             FileOutputStream(file).use { it.write(bytes) }
@@ -85,7 +280,7 @@ class MainActivity : FlutterFragmentActivity() {
         val uri: Uri = if (uriString.startsWith("content://")) {
             Uri.parse(uriString)
         } else {
-            // Purana Android / file path: Gallery khol do
+            // Old Android / file path: just open the Gallery app.
             val gallery = Intent(Intent.ACTION_VIEW).apply {
                 type = "image/*"
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
@@ -98,6 +293,6 @@ class MainActivity : FlutterFragmentActivity() {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             flags = flags or Intent.FLAG_ACTIVITY_NEW_TASK
         }
-        startActivity(Intent.createChooser(intent, "Image kholo"))
+        startActivity(Intent.createChooser(intent, "Open image"))
     }
 }

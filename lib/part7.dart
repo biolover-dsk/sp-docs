@@ -42,7 +42,7 @@ String docxText(Uint8List bytes) {
       return out.join('\n');
     }
   }
-  throw 'Ye sahi Word (.docx) file nahi lagti';
+  throw 'This does not look like a valid Word (.docx) file';
 }
 
 /// .xlsx se text rows nikalo (basic: sharedStrings + sheet values).
@@ -65,7 +65,7 @@ String xlsxText(Uint8List bytes) {
     }
   }
   if (sheetXml == null) {
-    if (shared.isEmpty) throw 'Ye sahi Excel (.xlsx) file nahi lagti';
+    if (shared.isEmpty) throw 'This does not look like a valid Excel (.xlsx) file';
     return shared.join('\n');
   }
   final rows = <String>[];
@@ -198,21 +198,21 @@ class _OfficeToolState extends State<OfficeTool> {
         final text = PdfTextExtractor(doc).extractText();
         doc.dispose();
         final out = makeDocx(
-            '$text\n\n— $watermarkText ke SP Docs se banaya gaya');
+            '$text\n\n— Made with SP Docs by $watermarkText');
         final file = await writeBytes('$base.docx', out);
         if (!mounted) return;
-        showActionFeedback(context, FeedbackKind.convert, message: 'Word file ban gayi');
+        showActionFeedback(context, FeedbackKind.convert, message: 'Word file created');
         await Future<void>.delayed(const Duration(milliseconds: 600));
         if (mounted) await saveFileFlow(context, file);
       } else {
         final text = widget.mode == OfficeMode.wordToPdf
             ? docxText(bytes)
             : xlsxText(bytes);
-        if (text.trim().isEmpty) throw 'File me text nahi mila';
+        if (text.trim().isEmpty) throw 'No text found in the file';
         final doc = textToDoc(base, text,
             mono: widget.mode == OfficeMode.excelToPdf);
         if (!mounted) return;
-        showActionFeedback(context, FeedbackKind.convert, message: 'PDF ban gaya');
+        showActionFeedback(context, FeedbackKind.convert, message: 'PDF created');
         await Future<void>.delayed(const Duration(milliseconds: 600));
         if (mounted) await savePdf(context, doc, base);
       }
@@ -239,11 +239,11 @@ class _OfficeToolState extends State<OfficeTool> {
                         ? Colors.green
                         : Colors.blue,
                     size: 34),
-                title: Text(fileName ?? '$title ke liye file chuno'),
+                title: Text(fileName ?? 'Pick a file for $title'),
                 subtitle: Text(switch (widget.mode) {
-                  OfficeMode.wordToPdf => '.docx file ka text PDF banega (basic — photo/table style simple rahega)',
-                  OfficeMode.excelToPdf => '.xlsx ki rows PDF banegi (basic)',
-                  OfficeMode.pdfToWord => 'PDF ka text Word (.docx) banega (basic)',
+                  OfficeMode.wordToPdf => 'Text from the .docx file becomes a PDF (basic — photo/table styling stays simple)',
+                  OfficeMode.excelToPdf => 'Rows from the .xlsx become a PDF (basic)',
+                  OfficeMode.pdfToWord => 'PDF text becomes a Word (.docx) file (basic)',
                 }),
               ),
             ),
@@ -251,7 +251,7 @@ class _OfficeToolState extends State<OfficeTool> {
             FilledButton.icon(
               onPressed: busy ? null : run,
               icon: const Icon(Icons.swap_horiz),
-              label: Text(busy ? 'Ho raha hai…' : 'File chuno & $title karo'),
+              label: Text(busy ? 'Working…' : 'Pick a file & $title'),
             ),
           ]),
         ),

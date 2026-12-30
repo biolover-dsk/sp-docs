@@ -163,7 +163,7 @@ class _LibraryToolState extends State<LibraryTool> {
       await refresh();
       if (mounted) {
         showActionFeedback(context, FeedbackKind.importFile,
-            message: 'Import ho gaya');
+            message: 'Imported');
       }
     }
   }
@@ -174,9 +174,9 @@ class _LibraryToolState extends State<LibraryTool> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Folder ka naam'),
+        title: const Text('Folder name'),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
-          TextField(controller: ctrl, decoration: const InputDecoration(hintText: 'Jaise: Study, Kaam')),
+          TextField(controller: ctrl, decoration: const InputDecoration(hintText: 'e.g. Study, Work')),
           if (folders.isNotEmpty)
             Wrap(spacing: 6, children: [
               for (final f in folders)
@@ -185,13 +185,13 @@ class _LibraryToolState extends State<LibraryTool> {
         ]),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Rakho')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
         ],
       ),
     );
     if (ok == true) {
       e.folder = ctrl.text.trim();
-      await persist(FeedbackKind.folder, 'Folder me gaya');
+      await persist(FeedbackKind.folder, 'Moved to folder');
     }
   }
 
@@ -203,7 +203,7 @@ class _LibraryToolState extends State<LibraryTool> {
       floatingActionButton: FloatingActionButton.extended(
         onPressed: doImport,
         icon: const Icon(Icons.file_download),
-        label: const Text('PDF import karo'),
+        label: const Text('Import PDF'),
       ),
       body: PastelBackground(
         child: loading
@@ -212,7 +212,7 @@ class _LibraryToolState extends State<LibraryTool> {
                 if (widget.mode == LibraryMode.folder)
                   Wrap(spacing: 8, children: [
                     ChoiceChip(
-                        label: const Text('Saari files'),
+                        label: const Text('All files'),
                         selected: folderFilter.isEmpty,
                         onSelected: (_) => setState(() => folderFilter = '')),
                     for (final f in folders)
@@ -227,8 +227,8 @@ class _LibraryToolState extends State<LibraryTool> {
                     child: Center(
                         child: Text(
                             widget.mode == LibraryMode.recycle
-                                ? 'Recycle bin khaali hai'
-                                : 'Abhi koi file nahi hai.\nNeeche se PDF import karo.',
+                                ? 'Recycle bin is empty'
+                                : 'No files yet.\nImport a PDF below.',
                             textAlign: TextAlign.center,
                             style: const TextStyle(color: kMuted, fontSize: 16))),
                   ),
@@ -248,32 +248,32 @@ class _LibraryToolState extends State<LibraryTool> {
                             case 'fav':
                               e.favorite = !e.favorite;
                               await persist(FeedbackKind.star,
-                                  e.favorite ? 'Favorite ho gaya' : 'Favorite hata');
+                                  e.favorite ? 'Added to favourites' : 'Removed from favourites');
                             case 'folder':
                               await moveToFolder(e);
                             case 'delete':
                               e.deleted = true;
-                              await persist(FeedbackKind.delete, 'Recycle bin me gaya');
+                              await persist(FeedbackKind.delete, 'Moved to recycle bin');
                             case 'restore':
                               e.deleted = false;
-                              await persist(FeedbackKind.recycle, 'Wapas aa gaya');
+                              await persist(FeedbackKind.recycle, 'Restored');
                             case 'permanent':
                               try { await File(e.path).delete(); } catch (_) {}
                               all.remove(e);
-                              await persist(FeedbackKind.delete, 'Hamesha ke liye hata');
+                              await persist(FeedbackKind.delete, 'Delete forever');
                             case 'share':
                               await Share.shareXFiles([XFile(e.path)]);
                           }
                         },
                         itemBuilder: (_) => [
-                          const PopupMenuItem(value: 'share', child: Text('Share / kholo')),
-                          PopupMenuItem(value: 'fav', child: Text(e.favorite ? 'Favorite hatao' : 'Favorite karo ⭐')),
-                          const PopupMenuItem(value: 'folder', child: Text('Folder me rakho')),
+                          const PopupMenuItem(value: 'share', child: Text('Share / open')),
+                          PopupMenuItem(value: 'fav', child: Text(e.favorite ? 'Remove from favourites' : 'Add to favourites ⭐')),
+                          const PopupMenuItem(value: 'folder', child: Text('Move to folder')),
                           if (!e.deleted)
-                            const PopupMenuItem(value: 'delete', child: Text('Recycle bin me bhejo')),
+                            const PopupMenuItem(value: 'delete', child: Text('Move to recycle bin')),
                           if (e.deleted) ...[
-                            const PopupMenuItem(value: 'restore', child: Text('Restore karo')),
-                            const PopupMenuItem(value: 'permanent', child: Text('Hamesha ke liye delete')),
+                            const PopupMenuItem(value: 'restore', child: Text('Restore')),
+                            const PopupMenuItem(value: 'permanent', child: Text('Delete forever')),
                           ],
                         ],
                       ),
@@ -315,17 +315,17 @@ class _PrintToolState extends State<PrintTool> {
           child: ListView(padding: const EdgeInsets.all(16), children: [
             pdfPickerCard(name, total, pick),
             const SizedBox(height: 16),
-            const Text('Printer ya "Save as PDF" chun sakte ho.', style: TextStyle(color: kMuted)),
+            const Text('You can choose a printer or "Save as PDF".', style: TextStyle(color: kMuted)),
             const SizedBox(height: 20),
             FilledButton.icon(
               onPressed: bytes == null
                   ? null
                   : () async {
-                      showActionFeedback(context, FeedbackKind.print, message: 'Print khul raha hai');
+                      showActionFeedback(context, FeedbackKind.print, message: 'Opening print');
                       await Printing.layoutPdf(onLayout: (_) async => bytes!, name: name ?? 'document');
                     },
               icon: const Icon(Icons.print),
-              label: const Text('Print karo'),
+              label: const Text('Print'),
             ),
           ]),
         ),
@@ -395,12 +395,12 @@ class _DrawToolState extends State<DrawTool> {
     if (bytes == null) return;
     if (!isDraw && (tapPos == null || textCtrl.text.trim().isEmpty)) {
       ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Pehle text likho, phir page par jagah tap karo')));
+          const SnackBar(content: Text('Write the text first, then tap where it should go on the page')));
       return;
     }
     if (isDraw && strokes.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Pehle page par ungli se banao')));
+          const SnackBar(content: Text('Draw on the page with your finger first')));
       return;
     }
     setState(() => busy = true);
@@ -451,7 +451,7 @@ class _DrawToolState extends State<DrawTool> {
             DrawMode.editText => FeedbackKind.edit,
             DrawMode.addText => FeedbackKind.text,
           },
-          message: 'Ho gaya');
+          message: 'Done');
       await Future<void>.delayed(const Duration(milliseconds: 600));
       final base = (name ?? 'pdf').replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
       if (mounted) await savePdf(context, out, '$base-${title.toLowerCase().replaceAll(' ', '-')}');
@@ -472,7 +472,7 @@ class _DrawToolState extends State<DrawTool> {
             if (widget.mode == DrawMode.editText)
               const Padding(
                 padding: EdgeInsets.only(top: 8),
-                child: Text('Purane text par safed dabba lagakar naya text likha jayega (English best chalega).',
+                child: Text('A white box covers the old text and the new text is written over it (English works best).',
                     style: TextStyle(color: kMuted)),
               ),
             if (!isDraw) ...[
@@ -481,8 +481,8 @@ class _DrawToolState extends State<DrawTool> {
                   controller: textCtrl,
                   decoration: InputDecoration(
                       labelText: widget.mode == DrawMode.editText
-                          ? 'Naya text likho'
-                          : 'Jo text lagana hai wo likho')),
+                          ? 'Write the new text'
+                          : 'Write the text to add')),
               Row(children: [
                 const Text('Size: '),
                 Expanded(
@@ -493,7 +493,7 @@ class _DrawToolState extends State<DrawTool> {
               ]),
             ],
             Row(children: [
-              const Text('Rang: ', style: TextStyle(fontWeight: FontWeight.w700)),
+              const Text('Colour: ', style: TextStyle(fontWeight: FontWeight.w700)),
               for (final c in [Colors.blue, Colors.red, Colors.black, Colors.purple, Colors.teal])
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -514,7 +514,7 @@ class _DrawToolState extends State<DrawTool> {
                       showActionFeedback(context, FeedbackKind.delete, big: false);
                     },
                     icon: const Icon(Icons.clear),
-                    label: const Text('Saaf karo')),
+                    label: const Text('Clear')),
             ]),
             if (total > 1)
               Row(mainAxisAlignment: MainAxisAlignment.center, children: [
@@ -535,7 +535,7 @@ class _DrawToolState extends State<DrawTool> {
             if (bytes == null)
               const Padding(
                 padding: EdgeInsets.only(top: 40),
-                child: Center(child: Text('Pehle PDF chuno', style: TextStyle(color: kMuted, fontSize: 16))),
+                child: Center(child: Text('Pick a PDF first', style: TextStyle(color: kMuted, fontSize: 16))),
               )
             else
               Card(
@@ -584,14 +584,14 @@ class _DrawToolState extends State<DrawTool> {
             const SizedBox(height: 8),
             Text(
                 isDraw
-                    ? 'Page par ungli ghuma kar ${widget.mode == DrawMode.sign ? 'signature banao' : 'likho / nishan lagao'}'
-                    : 'Page par wahan tap karo jahan text lagana hai',
+                    ? 'Draw on the page with your finger to ${widget.mode == DrawMode.sign ? 'sign' : 'write / mark'}'
+                    : 'Tap on the page where the text should go',
                 style: const TextStyle(color: kMuted)),
             const SizedBox(height: 16),
             FilledButton.icon(
               onPressed: busy || bytes == null ? null : save,
               icon: const Icon(Icons.save),
-              label: Text(busy ? 'Ho raha hai…' : 'Lagao & Save'),
+              label: Text(busy ? 'Working…' : 'Apply & Save'),
             ),
           ]),
         ),

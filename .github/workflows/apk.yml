@@ -56,7 +56,47 @@ jobs:
           if 'USE_BIOMETRIC' not in t:
               t=t.replace('<application',
                 '<uses-permission android:name="android.permission.USE_BIOMETRIC"/>\n    <uses-permission android:name="android.permission.USE_FINGERPRINT"/>\n    <application',1)
-              m.write_text(t)
+          # Direct WhatsApp/Telegram share + open-with: package visibility,
+          # FileProvider, and a VIEW intent-filter for PDFs.
+          if '<queries>' not in t:
+              t=t.replace('<application',
+                '<queries>\n'
+                '        <package android:name="com.whatsapp"/>\n'
+                '        <package android:name="com.whatsapp.w4b"/>\n'
+                '        <package android:name="org.telegram.messenger"/>\n'
+                '        <package android:name="org.telegram.messenger.web"/>\n'
+                '        <package android:name="org.thunderdog.challegram"/>\n'
+                '    </queries>\n    <application',1)
+          if 'fileprovider' not in t:
+              provider = ('        <provider android:name="androidx.core.content.FileProvider"'
+                          ' android:authorities="${applicationId}.fileprovider"'
+                          ' android:exported="false" android:grantUriPermissions="true">\n'
+                          '            <meta-data android:name="android.support.FILE_PROVIDER_PATHS"'
+                          ' android:resource="@xml/file_paths"/>\n'
+                          '        </provider>\n    ')
+              t=t.replace('</application>', provider+'</application>',1)
+          if 'android.intent.action.VIEW' not in t:
+              view_filter = ('            <intent-filter>\n'
+                             '                <action android:name="android.intent.action.VIEW"/>\n'
+                             '                <category android:name="android.intent.category.DEFAULT"/>\n'
+                             '                <category android:name="android.intent.category.BROWSABLE"/>\n'
+                             '                <data android:scheme="content"/>\n'
+                             '                <data android:scheme="file"/>\n'
+                             '                <data android:mimeType="application/pdf"/>\n'
+                             '            </intent-filter>\n        ')
+              t=t.replace('</activity>', view_filter+'</activity>',1)
+          m.write_text(t)
+          xml_dir=pathlib.Path('android/app/src/main/res/xml')
+          xml_dir.mkdir(parents=True, exist_ok=True)
+          (xml_dir/'file_paths.xml').write_text(
+              '<?xml version="1.0" encoding="utf-8"?>\n<paths>\n'
+              '    <cache-path name="cache" path="."/>\n'
+              '    <files-path name="files" path="."/>\n'
+              '    <external-cache-path name="ext_cache" path="."/>\n'
+              '    <external-files-path name="ext_files" path="."/>\n'
+              '    <external-path name="external" path="."/>\n'
+              '</paths>\n')
+          print('Manifest: queries + FileProvider + VIEW pdf intent-filter added')
           # ML Kit Hindi (Devanagari) model + R8 band (missing script classes)
           kts=pathlib.Path('android/app/build.gradle.kts')
           if kts.exists():

@@ -1,0 +1,530 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import 'feedback.dart';
+import 'part8.dart';
+import 'reader.dart';
+import 'theme.dart';
+
+/// Small celebration (animation + sound) for shell actions such as
+/// switching tabs or tapping a drawer item.
+///
+/// This wraps the app-wide [showActionFeedback] system in feedback.dart,
+/// so it automatically respects the user's sound/animation settings.
+void _celebrateShell(
+  BuildContext context, {
+  String? message,
+  FeedbackKind kind = FeedbackKind.success,
+  bool big = true,
+}) {
+  showActionFeedback(context, kind, message: message, big: big);
+}
+
+/// Main app shell: two bottom-navigation tabs (Reader first, then Tools),
+/// a top AppBar titled "SP Docs", and an end drawer with Account,
+/// Private Folder, Settings, and Support.
+///
+/// The Tools tab body is injected by the caller so this shell does not
+/// depend on how home.dart is structured:
+///
+/// ```dart
+/// const MainShell(tools: Home()) // Home = tools-only grid body
+/// ```
+class MainShell extends StatefulWidget {
+  /// Body of the Tools tab (the tools grid from home.dart).
+  final Widget tools;
+
+  const MainShell({super.key, required this.tools});
+
+  @override
+  State<MainShell> createState() => _MainShellState();
+}
+
+class _MainShellState extends State<MainShell> {
+  static const _nicknameKey = 'account_nickname';
+  static const _photoPathKey = 'account_photo_path';
+  static const _defaultNickname = 'SHUBHAM KUMAWAT';
+
+  static const _whatsAppUrl = 'https://wa.me/919571785468?text=Hello';
+  static const _instagramUrl = 'https://ig.me/m/shubham.kumawat__';
+
+  final _scaffoldKey = GlobalKey<ScaffoldState>();
+
+  /// 0 = Reader (default), 1 = Tools.
+  int _tab = 0;
+  String _nickname = _defaultNickname;
+  String? _photoPath;
+
+  static const _openWithChannel = MethodChannel('pdftools/openwith');
+
+  @override
+  void initState() {
+    super.initState();
+    _loadAccount();
+    _initOpenWith();
+  }
+
+  /// PDFs opened with SP Docs from other apps (Android VIEW intent).
+  /// Native side (pdftools/openwith) sends {name, bytes}: once via
+  /// getInitialPdf on cold start, then via onPdfOpened while running.
+  Future<void> _initOpenWith() async {
+    _openWithChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onPdfOpened') _openIncomingPdf(call.arguments);
+      return null;
+    });
+    try {
+      final initial =
+          await _openWithChannel.invokeMethod<dynamic>('getInitialPdf');
+      if (initial != null) _openIncomingPdf(initial);
+    } catch (_) {
+      // Channel absent (e.g. tests): normal startup.
+    }
+  }
+
+  void _openIncomingPdf(dynamic data) {
+    if (!mounted || data is! Map) return;
+    final bytes = data['bytes'];
+    final name = data['name'];
+    if (bytes is! Uint8List || bytes.isEmpty) return;
+    // Post-frame: getInitialPdf can reply before the first frame on
+    // cold start, when pushing a route would be unsafe.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ReaderScreen(
+            initialBytes: bytes,
+            initialName: name is String && name.isNotEmpty ? name : 'PDF',
+          ),
+        ),
+      );
+    });
+  }
+
+  Future<void> _loadAccount() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final nickname = prefs.getString(_nicknameKey)?.trim();
+      final photoPath = prefs.getString(_photoPathKey);
+      if (!mounted) return;
+      setState(() {
+        if (nickname != null && nickname.isNotEmpty) _nickname = nickname;
+        // Ignore a saved path whose file no longer exists.
+        _photoPath =
+            (photoPath != null && File(photoPath).existsSync())
+                ? photoPath
+                : null;
+      });
+    } catch (_) {
+      // Defaults are fine if preferences cannot be read.
+    }
+  }
+
+  ImageProvider? get _avatarImage {
+    final path = _photoPath;
+    if (path == null) return null;
+    return FileImage(File(path));
+  }
+
+  Widget _avatar({double radius = 34}) {
+    return CircleAvatar(
+      radius: radius,
+      backgroundColor: const Color(0xFFE9E2FF),
+      backgroundImage: _avatarImage,
+      child: _avatarImage == null
+          ? Icon(Icons.person, size: radius, color: kPrimary)
+          : null,
+    );
+  }
+
+  void _selectTab(int index) {
+    if (index == _tab) return;
+    setState(() => _tab = index);
+    _celebrateShell(
+      context,
+      kind: index == 0 ? FeedbackKind.open : FeedbackKind.tap,
+      message: index == 0 ? 'Reader' : 'Tools',
+      big: false,
+    );
+  }
+
+  Future<void> _pickPhoto() async {
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 90,
+      );
+      if (picked == null || !mounted) return; // User cancelled.
+
+      // Copy into app storage so the photo survives cache clean-ups;
+      // the gallery original may not stay readable forever.
+      final docs = await getApplicationDocumentsDirectory();
+      final ext = picked.path.contains('.')
+          ? picked.path.split('.').last.toLowerCase()
+          : 'jpg';
+      final dest = File('${docs.path}/account_avatar.$ext');
+      await File(picked.path).copy(dest.path);
+      // Evict any cached copy of a previous photo at the same path.
+      await FileImage(dest).evict();
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_photoPathKey, dest.path);
+      if (!mounted) return;
+      setState(() => _photoPath = dest.path);
+      _celebrateShell(context, message: 'Photo updated');
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not set that photo. Try again.')),
+      );
+    }
+  }
+
+  Future<void> _removePhoto() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_photoPathKey);
+      final path = _photoPath;
+      if (path != null) {
+        final file = File(path);
+        if (await file.exists()) await file.delete();
+      }
+    } catch (_) {
+      // Clearing the preference is what matters most.
+    }
+    if (!mounted) return;
+    setState(() => _photoPath = null);
+    _celebrateShell(context, kind: FeedbackKind.delete, message: 'Photo removed');
+  }
+
+  Future<void> _editNickname() async {
+    final controller = TextEditingController(text: _nickname);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Edit nickname'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 40,
+          textCapitalization: TextCapitalization.words,
+          decoration: const InputDecoration(
+            labelText: 'Nickname',
+            hintText: _defaultNickname,
+          ),
+          onSubmitted: (value) => Navigator.pop(dialogContext, value),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, controller.text),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    // Dispose after the dialog's exit animation finishes.
+    Future<void>.delayed(const Duration(milliseconds: 400), controller.dispose);
+    if (result == null || !mounted) return;
+    final nickname = result.trim().isEmpty ? _defaultNickname : result.trim();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_nicknameKey, nickname);
+    } catch (_) {
+      // Still show the new name for this session.
+    }
+    if (!mounted) return;
+    setState(() => _nickname = nickname);
+    _celebrateShell(context, kind: FeedbackKind.save, message: 'Nickname saved');
+  }
+
+  Future<void> _openPage(Widget page, FeedbackKind kind, String label) async {
+    Navigator.of(context).pop(); // Close the end drawer.
+    _celebrateShell(context, kind: kind, message: label);
+    await Future<void>.delayed(const Duration(milliseconds: 380));
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => page),
+    );
+  }
+
+  /// Support links open directly in WhatsApp / Instagram (or browser).
+  Future<void> _openSupportLink(String name, String url) async {
+    Navigator.of(context).pop(); // Close the end drawer.
+    _celebrateShell(context, kind: FeedbackKind.select, message: name, big: false);
+    var ok = false;
+    try {
+      ok = await launchUrl(Uri.parse(url),
+          mode: LaunchMode.externalApplication);
+    } catch (_) {
+      ok = false;
+    }
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not open $name. Link: $url')),
+      );
+    }
+  }
+
+  Widget _drawerTile({
+    required IconData icon,
+    required Color color,
+    required String title,
+    String? subtitle,
+    required VoidCallback onTap,
+  }) {
+    return Card(
+      margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+      child: ListTile(
+        leading: Container(
+          width: 42,
+          height: 42,
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.14),
+            shape: BoxShape.circle,
+          ),
+          child: Icon(icon, color: color),
+        ),
+        title: Text(
+          title,
+          style: const TextStyle(fontWeight: FontWeight.w700, color: kInk),
+        ),
+        subtitle: subtitle == null
+            ? null
+            : Text(subtitle, style: const TextStyle(color: kMuted)),
+        trailing: const Icon(Icons.chevron_right, color: kMuted),
+        onTap: onTap,
+      ),
+    );
+  }
+
+  Widget _drawerSection(String title) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
+      child: Text(
+        title,
+        style: const TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w800,
+          letterSpacing: 1.2,
+          color: kMuted,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEndDrawer() {
+    return Drawer(
+      backgroundColor: kBg,
+      child: PastelBackground(
+        child: SafeArea(
+          child: ListView(
+            padding: EdgeInsets.zero,
+            children: [
+              // Account header: round gallery photo + nickname.
+              Container(
+                margin: const EdgeInsets.all(14),
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFFDCE9FF), Color(0xFFF1EAFE)],
+                  ),
+                  borderRadius: BorderRadius.circular(24),
+                ),
+                child: Column(
+                  children: [
+                    Stack(
+                      children: [
+                        _avatar(radius: 40),
+                        Positioned(
+                          right: 0,
+                          bottom: 0,
+                          child: InkWell(
+                            onTap: _pickPhoto,
+                            customBorder: const CircleBorder(),
+                            child: Container(
+                              padding: const EdgeInsets.all(6),
+                              decoration: const BoxDecoration(
+                                color: kPrimary,
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(
+                                Icons.photo_camera,
+                                size: 16,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      _nickname,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: kInk,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    const Text(
+                      'SP Docs account',
+                      style: TextStyle(color: kMuted),
+                    ),
+                  ],
+                ),
+              ),
+              _drawerSection('ACCOUNT'),
+              _drawerTile(
+                icon: Icons.photo_library,
+                color: const Color(0xFF00B4A2),
+                title: 'Change photo',
+                subtitle: 'Pick a round profile photo from Gallery',
+                onTap: _pickPhoto,
+              ),
+              _drawerTile(
+                icon: Icons.edit,
+                color: kPrimary,
+                title: 'Edit nickname',
+                subtitle: _nickname,
+                onTap: _editNickname,
+              ),
+              if (_photoPath != null)
+                _drawerTile(
+                  icon: Icons.person_off,
+                  color: const Color(0xFFF15BB5),
+                  title: 'Remove photo',
+                  onTap: _removePhoto,
+                ),
+              _drawerSection('APP'),
+              _drawerTile(
+                icon: Icons.lock,
+                color: const Color(0xFF9B5DE5),
+                title: 'Private Folder',
+                subtitle: 'Files hidden inside the app',
+                onTap: () => _openPage(
+                  const PrivateFolderTool(),
+                  FeedbackKind.lock,
+                  'Private Folder',
+                ),
+              ),
+              _drawerTile(
+                icon: Icons.settings,
+                color: const Color(0xFF5B8DEF),
+                title: 'Settings',
+                subtitle: 'Sound, animation, app lock and more',
+                onTap: () => _openPage(
+                  const SettingsPage(),
+                  FeedbackKind.tap,
+                  'Settings',
+                ),
+              ),
+              _drawerSection('SUPPORT'),
+              _drawerTile(
+                icon: Icons.chat,
+                color: const Color(0xFF2EBA6B),
+                title: 'WhatsApp support',
+                subtitle: '+91 95717 85468',
+                onTap: () => _openSupportLink('WhatsApp', _whatsAppUrl),
+              ),
+              _drawerTile(
+                icon: Icons.camera_alt,
+                color: const Color(0xFFF15BB5),
+                title: 'Instagram support',
+                subtitle: '@shubham.kumawat__',
+                onTap: () => _openSupportLink('Instagram', _instagramUrl),
+              ),
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(
+                  child: Text(
+                    'SP Docs · SHUBHAM KUMAWAT',
+                    style: TextStyle(
+                      color: kMuted,
+                      letterSpacing: 2,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      key: _scaffoldKey,
+      appBar: AppBar(
+        title: const Text('SP Docs'),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: InkWell(
+              onTap: () {
+                _celebrateShell(
+                  context,
+                  kind: FeedbackKind.tap,
+                  message: 'Account',
+                  big: false,
+                );
+                _scaffoldKey.currentState?.openEndDrawer();
+              },
+              customBorder: const CircleBorder(),
+              child: Tooltip(
+                message: 'Account and menu',
+                child: _avatar(radius: 19),
+              ),
+            ),
+          ),
+        ],
+      ),
+      endDrawer: _buildEndDrawer(),
+      body: PastelBackground(
+        child: IndexedStack(
+          index: _tab,
+          children: [
+            // Reader is the default tab.
+            ReaderDashboard(),
+            widget.tools,
+          ],
+        ),
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _tab,
+        onDestinationSelected: _selectTab,
+        backgroundColor: Colors.white.withValues(alpha: 0.92),
+        indicatorColor: const Color(0xFFE9E2FF),
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.menu_book_outlined),
+            selectedIcon: Icon(Icons.menu_book, color: kPrimary),
+            label: 'Reader',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.grid_view_outlined),
+            selectedIcon: Icon(Icons.grid_view, color: kPrimary),
+            label: 'Tools',
+          ),
+        ],
+      ),
+    );
+  }
+}

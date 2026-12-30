@@ -18,7 +18,7 @@ class PasswordTool extends StatefulWidget {
 
 class _PasswordToolState extends State<PasswordTool> {
   Uint8List? bytes;
-  String fileName = 'PDF chunein';
+  String fileName = 'Pick a PDF';
   bool busy = false;
   bool showPassword = false;
   final _password = TextEditingController();
@@ -42,7 +42,7 @@ class _PasswordToolState extends State<PasswordTool> {
     });
     if (mounted) {
       showActionFeedback(context, FeedbackKind.page,
-          message: 'PDF mil gaya');
+          message: 'PDF loaded');
     }
   }
 
@@ -51,12 +51,12 @@ class _PasswordToolState extends State<PasswordTool> {
     final pw = _password.text;
     if (pw.isEmpty) {
       showActionFeedback(context, FeedbackKind.error,
-          message: 'Password likho');
+          message: 'Enter a password');
       return;
     }
     if (widget.lock && pw != _confirm.text) {
       showActionFeedback(context, FeedbackKind.error,
-          message: 'Dono password ek jaise nahi hain');
+          message: 'The two passwords do not match');
       return;
     }
     setState(() => busy = true);
@@ -84,12 +84,12 @@ class _PasswordToolState extends State<PasswordTool> {
       if (mounted) {
         showActionFeedback(context, FeedbackKind.error,
             message: widget.lock
-                ? 'Lock nahi ho paya'
-                : 'Password galat lagta hai');
+                ? 'Could not lock the PDF'
+                : 'That password looks wrong');
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: Text(widget.lock
                 ? 'Error: $e'
-                : 'Password sahi nahi hai, phir se try karo')));
+                : 'Incorrect password, please try again')));
       }
     } finally {
       if (mounted) setState(() => busy = false);
@@ -122,8 +122,8 @@ class _PasswordToolState extends State<PasswordTool> {
             const SizedBox(height: 14),
             Text(
               lock
-                  ? 'PDF par password lag jayega. Bina password koi nahi khol payega.'
-                  : 'Sahi password dalo, password hat jayega aur PDF khulne lagega.',
+                  ? 'A password will be set on the PDF. Nobody can open it without the password.'
+                  : 'Enter the correct password; it will be removed and the PDF will open normally.',
               textAlign: TextAlign.center,
               style: const TextStyle(color: kMuted, height: 1.45),
             ),
@@ -139,7 +139,7 @@ class _PasswordToolState extends State<PasswordTool> {
               controller: _password,
               obscureText: !showPassword,
               decoration: InputDecoration(
-                labelText: lock ? 'Naya password' : 'PDF ka password',
+                labelText: lock ? 'New password' : 'PDF password',
                 prefixIcon: const Icon(Icons.key, color: kPrimary),
                 suffixIcon: IconButton(
                   icon: Icon(
@@ -155,14 +155,14 @@ class _PasswordToolState extends State<PasswordTool> {
                 controller: _confirm,
                 obscureText: !showPassword,
                 decoration: const InputDecoration(
-                  labelText: 'Password phir se likho',
+                  labelText: 'Enter the password again',
                   prefixIcon: Icon(Icons.key, color: Color(0xFF9B5DE5)),
                 ),
               ),
               const Padding(
                 padding: EdgeInsets.only(top: 10),
                 child: Text(
-                  'Password yaad rakhna — bhool gaye to PDF nahi khulega.',
+                  'Remember the password — if you forget it, the PDF cannot be opened.',
                   style: TextStyle(color: Color(0xFFF15BB5), fontSize: 13),
                 ),
               ),
@@ -172,7 +172,7 @@ class _PasswordToolState extends State<PasswordTool> {
               onPressed: (busy || bytes == null) ? null : apply,
               icon: Icon(lock ? Icons.lock : Icons.lock_open),
               label: Text(busy
-                  ? 'Ho raha hai…'
+                  ? 'Working…'
                   : lock
                       ? 'Lock & Save'
                       : 'Unlock & Save'),

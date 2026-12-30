@@ -1,0 +1,4714 @@
+// Advanced PDF Reader for SP Docs.
+//
+// English UI, pastel theme. Uses only packages already in pubspec.yaml:
+// syncfusion_flutter_pdf, printing, image_picker, image, flutter_tts,
+// shared_preferences, file_selector, share_plus, path_provider.
+// (No new package is needed: the optional Gemini call uses dart:io
+// HttpClient, so even `http` is NOT required.)
+//
+// Existing app APIs used here:
+//  - showActionFeedback(context, FeedbackKind.x, message: ...) from
+//    feedback.dart  (animation + light sound; there is no celebrate()/Act
+//    in this codebase, this is the real equivalent)
+//  - AppSettings (watermarkOn / soundOn / animationOn) from settings.dart
+//  - PastelBackground + kBg/kPrimary/kInk/kMuted from theme.dart
+//  - addWatermark / copyPages / safeName / saveFileFlow from utils.dart
+//  - showError from errors.dart
+//  - Library / LibEntry from part6.dart (recent + favorite files)
+//
+// API assumptions (syncfusion_flutter_pdf 27.x / printing 5.x):
+//  - PdfDocument(inputBytes: bytes, password: pw) throws on a wrong or
+//    missing password for an encrypted file.
+//  - doc.pages[i].size, doc.pages.count, page.createTemplate(),
+//    page.graphics.drawImage/drawString/drawLine/drawRectangle/drawEllipse,
+//    PdfBitmap(bytes), PdfPen(color, width:), PdfSolidBrush(PdfColor(r,g,b)),
+//    page.rotation = PdfPageRotateAngle.rotateAngle90 etc.
+//  - PdfTextExtractor(doc).extractText(startPageIndex: i, endPageIndex: i)
+//  - doc.bookmarks / doc.documentInformation are read through `dynamic`
+//    inside try/catch, so a shape change there cannot break compilation.
+//  - Printing.raster(bytes, pages: [i], dpi: d) yields PdfRaster with
+//    toPng(); Printing.layoutPdf(onLayout: ..., name: ...) prints.
+//  - Encrypted PDFs cannot be rasterised by printing without a password,
+//    so after a successful unlock the pages are copied into a fresh
+//    unencrypted document and that copy becomes the working bytes
+//    (bookmarks/text are read from the original first).
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_tts/flutter_tts.dart';
+import 'package:image/image.dart' as img;
+import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:printing/printing.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:syncfusion_flutter_pdf/pdf.dart';
+
+import 'errors.dart';
+import 'feedback.dart';
+import 'part6.dart' show Library, LibEntry;
+import 'settings.dart';
+import 'theme.dart';
+import 'utils.dart';
+
+// ---------------------------------------------------------------------------
+// Small shared helpers
+// ---------------------------------------------------------------------------
+
+String _fmtBytes(int n) {
+  if (n < 1024) return '$n B';
+  if (n < 1024 * 1024) return '${(n / 1024).toStringAsFixed(1)} KB';
+  return '${(n / (1024 * 1024)).toStringAsFixed(2)} MB';
+}
+
+String _baseName(String name) =>
+    name.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
+
+void _toast(BuildContext context, String msg) {
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context)
+      .showSnackBar(SnackBar(content: Text(msg)));
+}
+
+/// Pastel rounded sheet container used by every reader panel.
+Widget _sheet(BuildContext context, String title, Widget child) {
+  return SafeArea(
+    child: Padding(
+      padding: EdgeInsets.only(
+        left: 18,
+        right: 18,
+        top: 14,
+        bottom: 18 + MediaQuery.of(context).viewInsets.bottom,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Center(
+            child: Container(
+              width: 44,
+              height: 5,
+              decoration: BoxDecoration(
+                color: const Color(0xFFD9CFF2),
+                borderRadius: BorderRadius.circular(99),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(title,
+              style: const TextStyle(
+                  fontSize: 19, fontWeight: FontWeight.w800, color: kInk)),
+          const SizedBox(height: 12),
+          child,
+        ],
+      ),
+    ),
+  );
+}
+
+const _sheetShape = RoundedRectangleBorder(
+    borderRadius: BorderRadius.vertical(top: Radius.circular(26)));
+
+// ---------------------------------------------------------------------------
+// Reader dashboard: open a PDF, recent + favorites from the app library
+// ---------------------------------------------------------------------------
+
+class ReaderDashboard extends StatefulWidget {
+  const ReaderDashboard({super.key});
+
+  @override
+  State<ReaderDashboard> createState() => _ReaderDashboardState();
+}
+
+class _ReaderDashboardState extends State<ReaderDashboard> {
+  List<LibEntry> _all = [];
+  bool _loading = true;
+  String _query = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  Future<void> _refresh() async {
+    List<LibEntry> list = [];
+    try {
+      // Library.load() already merges metadata.json with every PDF found
+      // in the app documents folder and the library folder.
+      list = await Library.load();
+    } catch (_) {
+      try {
+        final docs = await getApplicationDocumentsDirectory();
+        await for (final e in docs.list()) {
+          if (e is File && e.path.toLowerCase().endsWith('.pdf')) {
+            list.add(LibEntry(e.path.split('/').last, e.path,
+                date: e.statSync().modified.millisecondsSinceEpoch));
+          }
+        }
+        list.sort((a, b) => b.date.compareTo(a.date));
+      } catch (_) {}
+    }
+    if (mounted) {
+      setState(() {
+        _all = list.where((e) => !e.deleted).toList();
+        _loading = false;
+      });
+    }
+  }
+
+  List<LibEntry> get _shown => _query.trim().isEmpty
+      ? _all
+      : _all
+          .where((e) => e.name.toLowerCase().contains(_query.toLowerCase()))
+          .toList();
+
+  Future<void> _openEntry(LibEntry e) async {
+    try {
+      final bytes = await File(e.path).readAsBytes();
+      if (!mounted) return;
+      showActionFeedback(context, FeedbackKind.open,
+          message: 'Opening PDF', big: false);
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => ReaderScreen(
+            initialBytes: bytes,
+            initialName: e.name,
+            originalPath: e.path,
+          ),
+        ),
+      );
+      _refresh();
+    } catch (err) {
+      if (mounted) await showError(context, err);
+    }
+  }
+
+  Future<void> _toggleFavorite(LibEntry e) async {
+    setState(() => e.favorite = !e.favorite);
+    try {
+      await Library.save(_all);
+    } catch (_) {}
+    if (mounted) {
+      showActionFeedback(context, FeedbackKind.star,
+          message: e.favorite ? 'Added to favorites' : 'Removed from favorites',
+          big: false);
+    }
+  }
+
+  Widget _entryTile(LibEntry e) {
+    int size = 0;
+    try {
+      size = File(e.path).lengthSync();
+    } catch (_) {}
+    final date = e.date > 0
+        ? DateTime.fromMillisecondsSinceEpoch(e.date)
+        : null;
+    return Card(
+      child: ListTile(
+        leading: Container(
+          width: 46,
+          height: 46,
+          decoration: BoxDecoration(
+            color: const Color(0xFFFFE9EC),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: const Icon(Icons.picture_as_pdf, color: Color(0xFFE63946)),
+        ),
+        title: Text(e.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+        subtitle: Text([
+          if (size > 0) _fmtBytes(size),
+          if (date != null)
+            '${date.day}/${date.month}/${date.year}',
+          if (e.folder.isNotEmpty) e.folder,
+        ].join('  ·  ')),
+        trailing: IconButton(
+          icon: Icon(
+            e.favorite ? Icons.star : Icons.star_border,
+            color: e.favorite ? const Color(0xFFFFB703) : kMuted,
+          ),
+          tooltip: 'Favorite',
+          onPressed: () => _toggleFavorite(e),
+        ),
+        onTap: () => _openEntry(e),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final favorites = _shown.where((e) => e.favorite).toList();
+    // Body only: MainShell provides the Scaffold, AppBar and background.
+    return RefreshIndicator(
+      onRefresh: _refresh,
+      child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              Container(
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(colors: [
+                    Color(0xFFBFE3FF),
+                    Color(0xFFE4D9FF),
+                    Color(0xFFCFF7E8),
+                  ]),
+                  borderRadius: BorderRadius.circular(24),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Row(
+                      children: [
+                        Icon(Icons.menu_book, size: 34, color: kInk),
+                        SizedBox(width: 10),
+                        Expanded(
+                          child: Text('Read, annotate and study',
+                              style: TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w800,
+                                  color: kInk)),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Dark and sepia modes, notes, bookmarks, read aloud, '
+                      'dictionary and AI study help — all in one reader.',
+                      style: TextStyle(color: Color(0xFF5B5470), height: 1.35),
+                    ),
+                    const SizedBox(height: 14),
+                    FilledButton.icon(
+                      onPressed: () async {
+                        await Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                              builder: (_) => const ReaderScreen()),
+                        );
+                        _refresh();
+                      },
+                      icon: const Icon(Icons.folder_open),
+                      label: const Text('Open PDF'),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                onChanged: (v) => setState(() => _query = v),
+                decoration: const InputDecoration(
+                  hintText: 'Search recent and favorite PDFs',
+                  prefixIcon: Icon(Icons.search),
+                ),
+              ),
+              const SizedBox(height: 18),
+              if (_loading)
+                const Center(
+                    child: Padding(
+                  padding: EdgeInsets.all(28),
+                  child: CircularProgressIndicator(),
+                ))
+              else if (_all.isEmpty)
+                const Card(
+                  child: Padding(
+                    padding: EdgeInsets.all(22),
+                    child: Text(
+                      'No PDFs yet.\nTap "Open PDF" to pick one from your phone. '
+                      'Files you save in SP Docs will appear here as Recent.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(height: 1.45, color: kMuted),
+                    ),
+                  ),
+                )
+              else ...[
+                if (favorites.isNotEmpty) ...[
+                  const Text('Favorites',
+                      style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                          color: kInk)),
+                  const SizedBox(height: 8),
+                  ...favorites.map(_entryTile),
+                  const SizedBox(height: 14),
+                ],
+                const Text('Recent',
+                    style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                        color: kInk)),
+                const SizedBox(height: 8),
+                if (_shown.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(14),
+                    child: Text('Nothing matches your search.',
+                        style: TextStyle(color: kMuted)),
+                  )
+                else
+                  ..._shown.map(_entryTile),
+              ],
+            ],
+          ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Reader models
+// ---------------------------------------------------------------------------
+
+enum _ViewMode { normal, dark, sepia, night }
+
+enum _LayoutMode { single, continuous, twoPage, autoScroll, reflow, split }
+
+enum _Tool {
+  none,
+  pen,
+  highlighter,
+  eraser,
+  rect,
+  circle,
+  line,
+  arrow,
+  underline,
+  strikethrough,
+  highlight,
+  sticky,
+}
+
+/// One page as currently shown: either an original PDF page, an inserted
+/// blank page, or an inserted gallery-photo page. Rotation and crop are
+/// stored per shown page so inserts never disturb other pages.
+class _PageRef {
+  int? orig; // index into the original PDF, null for inserted pages
+  Uint8List? photo; // gallery photo bytes for an inserted photo page
+  Size size; // page size in PDF points
+  int rotation = 0; // 0 / 90 / 180 / 270 (extra, on top of the PDF's own)
+  double cropL = 0, cropT = 0, cropR = 0, cropB = 0; // fractions 0..0.45
+
+  _PageRef({this.orig, this.photo, required this.size});
+
+  bool get isBlank => orig == null && photo == null;
+  bool get hasCrop => cropL + cropT + cropR + cropB > 0.001;
+  Size get croppedSize => Size(
+        size.width * (1 - cropL - cropR),
+        size.height * (1 - cropT - cropB),
+      );
+}
+
+/// A drawn annotation. Points are normalised (0..1) to the full page, so
+/// they survive zoom, rotation of the view and different screen sizes.
+class _Stroke {
+  int page;
+  _Tool tool;
+  int color; // ARGB
+  double width; // in normalised page-width units (approx)
+  List<Offset> pts;
+  _Stroke(this.page, this.tool, this.color, this.width, this.pts);
+
+  Map<String, dynamic> toJson() => {
+        'p': page,
+        't': tool.name,
+        'c': color,
+        'w': width,
+        'pts': pts.map((o) => [o.dx, o.dy]).toList(),
+      };
+
+  factory _Stroke.fromJson(Map<String, dynamic> j) => _Stroke(
+        (j['p'] as num?)?.toInt() ?? 0,
+        _Tool.values.firstWhere((t) => t.name == j['t'],
+            orElse: () => _Tool.pen),
+        (j['c'] as num?)?.toInt() ?? 0xFF066CFF,
+        (j['w'] as num?)?.toDouble() ?? 0.006,
+        ((j['pts'] as List?) ?? [])
+            .map((e) => Offset((e[0] as num).toDouble(),
+                (e[1] as num).toDouble()))
+            .toList(),
+      );
+}
+
+class _Note {
+  int page;
+  double x, y; // normalised pin position
+  String text;
+  _Note(this.page, this.x, this.y, this.text);
+  Map<String, dynamic> toJson() => {'p': page, 'x': x, 'y': y, 't': text};
+  factory _Note.fromJson(Map<String, dynamic> j) => _Note(
+        (j['p'] as num?)?.toInt() ?? 0,
+        (j['x'] as num?)?.toDouble() ?? 0.5,
+        (j['y'] as num?)?.toDouble() ?? 0.5,
+        '${j['t'] ?? ''}',
+      );
+}
+
+class _Bookmark {
+  int page;
+  String tag;
+  String note;
+  _Bookmark(this.page, this.tag, this.note);
+  Map<String, dynamic> toJson() => {'p': page, 'tag': tag, 'n': note};
+  factory _Bookmark.fromJson(Map<String, dynamic> j) => _Bookmark(
+        (j['p'] as num?)?.toInt() ?? 0,
+        '${j['tag'] ?? 'Revision'}',
+        '${j['n'] ?? ''}',
+      );
+}
+
+/// A gallery photo placed on top of a page. Position/size are normalised
+/// to the page. Kept in memory (and burned in on save); photo bytes are
+/// deliberately not stored in SharedPreferences.
+class _OverlayImage {
+  int page;
+  Uint8List bytes;
+  double x = 0.25, y = 0.25, w = 0.5, h = 0.35;
+  int rotation = 0; // degrees, steps of 90
+  double cropL = 0, cropT = 0, cropR = 0, cropB = 0;
+  _OverlayImage(this.page, this.bytes);
+}
+
+class _TocEntry {
+  final String title;
+  final int page; // shown-page index, -1 when unknown
+  final int level;
+  const _TocEntry(this.title, this.page, this.level);
+}
+
+class _SearchHit {
+  final int page;
+  final int count;
+  final String snippet;
+  const _SearchHit(this.page, this.count, this.snippet);
+}
+
+// ---------------------------------------------------------------------------
+// Reader screen
+// ---------------------------------------------------------------------------
+
+class ReaderScreen extends StatefulWidget {
+  final Uint8List? initialBytes;
+  final String? initialName;
+  final String? originalPath;
+
+  const ReaderScreen({
+    super.key,
+    this.initialBytes,
+    this.initialName,
+    this.originalPath,
+  });
+
+  @override
+  State<ReaderScreen> createState() => _ReaderScreenState();
+}
+
+class _ReaderScreenState extends State<ReaderScreen> {
+  // Document
+  Uint8List? _bytes; // working bytes (decrypted copy if it was locked)
+  String _name = 'PDF Reader';
+  String? _originalPath;
+  PdfDocument? _doc; // kept open for text / bookmarks / info
+  List<_PageRef> _pages = [];
+  bool _loading = true;
+  bool _edited = false;
+  String? _passwordUsed;
+
+  // Reading position / appearance
+  int _current = 0;
+  _ViewMode _viewMode = _ViewMode.normal;
+  _LayoutMode _layout = _LayoutMode.continuous;
+  double _brightness = 1.0;
+  bool _keepScreenOn = false; // stored setting; see note in settings sheet
+  double _autoSpeed = 40; // px per second
+  bool _autoPlaying = false;
+  double _reflowFont = 17;
+  bool _reflowSelectable = false;
+  int _splitA = 0;
+  int _splitB = 1;
+
+  // Controllers
+  final _pageCtrl = PageController();
+  final _pairCtrl = PageController();
+  final _scrollCtrl = ScrollController();
+  Timer? _autoTimer;
+
+  // Render + text caches
+  final Map<String, Future<Uint8List?>> _rasterCache = {};
+  final Map<int, String> _textCache = {};
+  List<_TocEntry> _toc = [];
+
+  // Annotations
+  final List<_Stroke> _strokes = [];
+  final List<_Note> _notes = [];
+  final List<_Bookmark> _bookmarks = [];
+  final List<_OverlayImage> _images = [];
+  _Tool _tool = _Tool.none;
+  Color _inkColor = const Color(0xFF066CFF);
+  double _inkWidth = 0.006;
+  _Stroke? _liveStroke;
+  int _erasePage = 0;
+  _OverlayImage? _selectedImage;
+
+  // Search
+  String _searchQuery = '';
+  int _searchTotal = 0;
+
+  // TTS
+  final FlutterTts _tts = FlutterTts();
+  bool _ttsHindi = false;
+  double _ttsRate = 0.48;
+  bool _ttsPlaying = false;
+  bool _ttsStop = false;
+
+  static const _palette = <Color>[
+    Color(0xFF066CFF),
+    Color(0xFFE63946),
+    Color(0xFF00B4A2),
+    Color(0xFF9B5DE5),
+    Color(0xFFFF8A3D),
+    Color(0xFFFFD60A),
+    Color(0xFF2D2440),
+    Color(0xFFF15BB5),
+  ];
+
+  String get _fileKey =>
+      '${_name}_${_bytes?.length ?? 0}'.replaceAll(RegExp(r'[^\w\-]'), '_');
+
+  int get _pageCount => _pages.length;
+  double get _progress =>
+      _pageCount == 0 ? 0 : (_current + 1) / _pageCount;
+
+  @override
+  void initState() {
+    super.initState();
+    _name = widget.initialName ?? 'PDF Reader';
+    _originalPath = widget.originalPath;
+    _scrollCtrl.addListener(_onScroll);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _start());
+  }
+
+  @override
+  void dispose() {
+    _autoTimer?.cancel();
+    _ttsStop = true;
+    _tts.stop();
+    _pageCtrl.dispose();
+    _pairCtrl.dispose();
+    _scrollCtrl.dispose();
+    _doc?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _start() async {
+    if (widget.initialBytes != null) {
+      await _load(widget.initialBytes!, _name);
+    } else {
+      setState(() => _loading = false);
+      await _pickPdf();
+    }
+  }
+
+  Future<void> _pickPdf() async {
+    final file = await openFile(
+      acceptedTypeGroups: const [
+        XTypeGroup(label: 'PDF', extensions: ['pdf'])
+      ],
+    );
+    if (file == null) return;
+    try {
+      final bytes = await file.readAsBytes();
+      // file_selector gives a real path on most platforms; keep it so
+      // "Save in Original" can write back when the path is writable.
+      _originalPath = file.path.isEmpty ? null : file.path;
+      await _load(bytes, file.name);
+    } catch (e) {
+      if (mounted) await showError(context, e);
+    }
+  }
+
+  /// Opens [bytes], asking for a password when the PDF is locked.
+  Future<void> _load(Uint8List bytes, String name) async {
+    setState(() => _loading = true);
+    String? password;
+    PdfDocument? doc;
+    while (doc == null) {
+      try {
+        doc = password == null
+            ? PdfDocument(inputBytes: bytes)
+            : PdfDocument(inputBytes: bytes, password: password);
+      } catch (e) {
+        if (!mounted) return;
+        final entered = await _askPassword(
+            wrong: password != null, error: e);
+        if (entered == null) {
+          // User cancelled: keep whatever was open before (if anything).
+          if (mounted) setState(() => _loading = false);
+          if (_bytes == null && mounted) {
+            _toast(context, 'No PDF opened');
+          }
+          return;
+        }
+        password = entered;
+      }
+    }
+
+    var working = bytes;
+    if (password != null) {
+      // printing cannot rasterise an encrypted PDF, so work on a decrypted
+      // copy. Text/bookmarks below still come from the original document.
+      try {
+        final out = PdfDocument();
+        copyPages(doc, out, List.generate(doc.pages.count, (i) => i));
+        working = Uint8List.fromList(await out.save());
+        out.dispose();
+      } catch (_) {
+        working = bytes; // fall back; rendering may fail, text still works
+      }
+    }
+
+    final pages = <_PageRef>[];
+    for (var i = 0; i < doc.pages.count; i++) {
+      pages.add(_PageRef(orig: i, size: doc.pages[i].size));
+    }
+
+    _doc?.dispose();
+    if (!mounted) {
+      doc.dispose();
+      return;
+    }
+    setState(() {
+      _bytes = working;
+      _name = name;
+      _doc = doc;
+      _pages = pages;
+      _passwordUsed = password;
+      _current = 0;
+      _splitA = 0;
+      _splitB = pages.length > 1 ? 1 : 0;
+      _edited = false;
+      _tool = _Tool.none;
+      _selectedImage = null;
+      _strokes.clear();
+      _notes.clear();
+      _bookmarks.clear();
+      _images.clear();
+      _rasterCache.clear();
+      _textCache.clear();
+      _searchQuery = '';
+      _searchTotal = 0;
+      _loading = false;
+    });
+    _readToc();
+    await _restoreState();
+    if (mounted) {
+      showActionFeedback(context, FeedbackKind.open,
+          message: '${_pages.length} pages', big: false);
+      if (_current > 0) _jumpTo(_current, animate: false);
+    }
+  }
+
+  Future<String?> _askPassword({required bool wrong, Object? error}) {
+    final ctrl = TextEditingController();
+    return showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        title: const Row(children: [
+          Icon(Icons.lock, color: Color(0xFFF15BB5)),
+          SizedBox(width: 8),
+          Text('Password needed'),
+        ]),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(wrong
+                ? 'That password did not work. Please try again.'
+                : 'This PDF is password protected. Enter its password to read it.'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              obscureText: true,
+              autofocus: true,
+              decoration: const InputDecoration(
+                  hintText: 'PDF password', prefixIcon: Icon(Icons.key)),
+              onSubmitted: (v) => Navigator.pop(ctx, v),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size(110, 48)),
+            onPressed: () => Navigator.pop(ctx, ctrl.text),
+            child: const Text('Unlock'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ----- persistence: last position, annotations, bookmarks, settings -----
+
+  Future<void> _restoreState() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      _keepScreenOn = p.getBool('reader_keep_on') ?? false;
+      _brightness = p.getDouble('reader_brightness') ?? 1.0;
+      final pos = p.getInt('reader_pos_$_fileKey') ?? 0;
+      final raw = p.getString('reader_ann_$_fileKey');
+      if (raw != null) {
+        final j = jsonDecode(raw) as Map<String, dynamic>;
+        _strokes.addAll(((j['strokes'] as List?) ?? [])
+            .map((e) => _Stroke.fromJson(Map<String, dynamic>.from(e))));
+        _notes.addAll(((j['notes'] as List?) ?? [])
+            .map((e) => _Note.fromJson(Map<String, dynamic>.from(e))));
+        _bookmarks.addAll(((j['bookmarks'] as List?) ?? [])
+            .map((e) => _Bookmark.fromJson(Map<String, dynamic>.from(e))));
+      }
+      if (mounted) {
+        setState(() {
+          if (pos > 0 && pos < _pageCount) _current = pos;
+        });
+        if (_current > 0) {
+          _toast(context, 'Resumed at page ${_current + 1}');
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persistAnnotations() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString(
+        'reader_ann_$_fileKey',
+        jsonEncode({
+          'strokes': _strokes.map((s) => s.toJson()).toList(),
+          'notes': _notes.map((n) => n.toJson()).toList(),
+          'bookmarks': _bookmarks.map((b) => b.toJson()).toList(),
+        }),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _persistPosition() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setInt('reader_pos_$_fileKey', _current);
+    } catch (_) {}
+  }
+
+  void _markEdited() {
+    if (!_edited && mounted) setState(() => _edited = true);
+  }
+
+  // ----- table of contents (PDF bookmarks, read defensively) -----
+
+  void _readToc() {
+    final out = <_TocEntry>[];
+    try {
+      final dynamic bookmarks = _doc!.bookmarks;
+      void walk(dynamic col, int level) {
+        final int count = col.count as int;
+        for (var i = 0; i < count; i++) {
+          final dynamic bm = col[i];
+          var page = -1;
+          try {
+            final dynamic destPage = bm.destination?.page;
+            if (destPage != null) {
+              for (var p = 0; p < _doc!.pages.count; p++) {
+                if (identical(_doc!.pages[p], destPage)) {
+                  page = p;
+                  break;
+                }
+              }
+            }
+          } catch (_) {}
+          final title = '${bm.title ?? ''}'.trim();
+          if (title.isNotEmpty) out.add(_TocEntry(title, page, level));
+          try {
+            if ((bm.count as int) > 0) walk(bm, level + 1);
+          } catch (_) {}
+        }
+      }
+
+      walk(bookmarks, 0);
+    } catch (_) {
+      out.clear();
+    }
+    _toc = out;
+  }
+
+  // ----- text extraction (lazy, per original page) -----
+
+  String _pageText(int shownPage) {
+    if (shownPage < 0 || shownPage >= _pageCount) return '';
+    final orig = _pages[shownPage].orig;
+    if (orig == null || _doc == null) return '';
+    final cached = _textCache[orig];
+    if (cached != null) return cached;
+    var text = '';
+    try {
+      text = PdfTextExtractor(_doc!)
+          .extractText(startPageIndex: orig, endPageIndex: orig);
+    } catch (_) {}
+    _textCache[orig] = text;
+    return text;
+  }
+
+  String _allText({int maxChars = 60000}) {
+    final buf = StringBuffer();
+    for (var i = 0; i < _pageCount && buf.length < maxChars; i++) {
+      final t = _pageText(i).trim();
+      if (t.isNotEmpty) buf.writeln(t);
+    }
+    final s = buf.toString();
+    return s.length > maxChars ? s.substring(0, maxChars) : s;
+  }
+
+  // ----- raster rendering (lazy + cached) -----
+
+  Future<Uint8List?> _raster(int orig, double dpi) {
+    final key = '${orig}_${dpi.round()}';
+    return _rasterCache.putIfAbsent(key, () async {
+      try {
+        await for (final page
+            in Printing.raster(_bytes!, pages: [orig], dpi: dpi)) {
+          return await page.toPng();
+        }
+      } catch (_) {}
+      return null;
+    });
+  }
+
+  // ----- navigation -----
+
+  double _pageHeightAt(int i, double width) {
+    final r = _pages[i];
+    final s = r.croppedSize;
+    final rotated = r.rotation % 180 != 0;
+    final aspect = rotated ? s.height / s.width : s.width / s.height;
+    return width / aspect;
+  }
+
+  double _offsetForPage(int page, double width) {
+    var y = 12.0;
+    for (var i = 0; i < page && i < _pageCount; i++) {
+      y += _pageHeightAt(i, width - 24) + 44; // page + "+" separator
+    }
+    return y;
+  }
+
+  void _onScroll() {
+    if (_layout != _LayoutMode.continuous &&
+        _layout != _LayoutMode.autoScroll) {
+      return;
+    }
+    if (!_scrollCtrl.hasClients || _pageCount == 0) return;
+    final width = MediaQuery.of(context).size.width;
+    final offset = _scrollCtrl.offset + 120;
+    var y = 12.0;
+    var page = 0;
+    for (var i = 0; i < _pageCount; i++) {
+      final h = _pageHeightAt(i, width - 24) + 44;
+      if (offset < y + h) {
+        page = i;
+        break;
+      }
+      y += h;
+      page = i;
+    }
+    if (page != _current && mounted) {
+      setState(() => _current = page);
+      _persistPosition();
+    }
+  }
+
+  void _jumpTo(int page, {bool animate = true}) {
+    if (_pageCount == 0) return;
+    final target = page.clamp(0, _pageCount - 1);
+    setState(() => _current = target);
+    _persistPosition();
+    switch (_layout) {
+      case _LayoutMode.single:
+        if (_pageCtrl.hasClients) {
+          animate
+              ? _pageCtrl.animateToPage(target,
+                  duration: const Duration(milliseconds: 320),
+                  curve: Curves.easeOut)
+              : _pageCtrl.jumpToPage(target);
+        }
+        break;
+      case _LayoutMode.twoPage:
+        if (_pairCtrl.hasClients) {
+          final pair = target ~/ 2;
+          animate
+              ? _pairCtrl.animateToPage(pair,
+                  duration: const Duration(milliseconds: 320),
+                  curve: Curves.easeOut)
+              : _pairCtrl.jumpToPage(pair);
+        }
+        break;
+      case _LayoutMode.continuous:
+      case _LayoutMode.autoScroll:
+        if (_scrollCtrl.hasClients) {
+          final width = MediaQuery.of(context).size.width;
+          final y = _offsetForPage(target, width);
+          animate
+              ? _scrollCtrl.animateTo(y,
+                  duration: const Duration(milliseconds: 380),
+                  curve: Curves.easeOut)
+              : _scrollCtrl.jumpTo(y);
+        }
+        break;
+      case _LayoutMode.reflow:
+      case _LayoutMode.split:
+        break; // _current already updated; split pickers are manual
+    }
+  }
+
+  Future<void> _pageJumpDialog() async {
+    final ctrl = TextEditingController(text: '${_current + 1}');
+    final value = await showDialog<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        title: const Text('Go to page'),
+        content: TextField(
+          controller: ctrl,
+          keyboardType: TextInputType.number,
+          autofocus: true,
+          decoration: InputDecoration(
+              hintText: 'Page number (1 – $_pageCount)',
+              prefixIcon: const Icon(Icons.numbers)),
+          onSubmitted: (v) => Navigator.pop(ctx, int.tryParse(v)),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size(90, 48)),
+            onPressed: () => Navigator.pop(ctx, int.tryParse(ctrl.text)),
+            child: const Text('Go'),
+          ),
+        ],
+      ),
+    );
+    if (value != null) {
+      _jumpTo(value - 1);
+      if (mounted) {
+        showActionFeedback(context, FeedbackKind.page,
+            message: 'Page ${value.clamp(1, _pageCount)}', big: false);
+      }
+    }
+  }
+
+  // ----- colour modes -----
+
+  ColorFilter get _colorFilter {
+    switch (_viewMode) {
+      case _ViewMode.normal:
+        return const ColorFilter.matrix(
+            [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0]);
+      case _ViewMode.dark:
+        // Soft dark: dimmed, slightly warm, never pure black.
+        return const ColorFilter.matrix([
+          0.62, 0.08, 0.02, 0, 18,
+          0.04, 0.60, 0.04, 0, 16,
+          0.02, 0.06, 0.66, 0, 30,
+          0, 0, 0, 1, 0,
+        ]);
+      case _ViewMode.sepia:
+        return const ColorFilter.matrix([
+          0.393, 0.769, 0.189, 0, 0,
+          0.349, 0.686, 0.168, 0, 0,
+          0.272, 0.534, 0.131, 0, 0,
+          0, 0, 0, 1, 0,
+        ]);
+      case _ViewMode.night:
+        // Night invert: white paper becomes dark, text becomes light.
+        return const ColorFilter.matrix([
+          -0.92, 0, 0, 0, 235,
+          0, -0.92, 0, 0, 235,
+          0, 0, -0.88, 0, 245,
+          0, 0, 0, 1, 0,
+        ]);
+    }
+  }
+
+  Color get _readerBg => switch (_viewMode) {
+        _ViewMode.normal => Colors.transparent,
+        _ViewMode.dark => const Color(0xFF2A2438),
+        _ViewMode.sepia => const Color(0xFFF3E5C8),
+        _ViewMode.night => const Color(0xFF17131F),
+      };
+
+  // ----- one page (image + annotations + overlay images) -----
+
+  Widget _pageImage(_PageRef ref, {required bool thumb}) {
+    Widget inner;
+    if (ref.photo != null) {
+      inner = Image.memory(ref.photo!, fit: BoxFit.contain);
+    } else if (ref.isBlank) {
+      inner = Container(
+        color: Colors.white,
+        alignment: Alignment.center,
+        child: thumb
+            ? const Icon(Icons.note_add_outlined, color: kMuted)
+            : const Text('Blank page',
+                style: TextStyle(color: kMuted, fontWeight: FontWeight.w600)),
+      );
+    } else {
+      inner = FutureBuilder<Uint8List?>(
+        future: _raster(ref.orig!, thumb ? 48 : 135),
+        builder: (ctx, snap) {
+          if (snap.connectionState != ConnectionState.done) {
+            return Container(
+              color: Colors.white,
+              alignment: Alignment.center,
+              child: const SizedBox(
+                width: 26,
+                height: 26,
+                child: CircularProgressIndicator(strokeWidth: 2.5),
+              ),
+            );
+          }
+          final png = snap.data;
+          if (png == null) {
+            return Container(
+              color: Colors.white,
+              alignment: Alignment.center,
+              padding: const EdgeInsets.all(12),
+              child: const Text('Could not render this page',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: kMuted)),
+            );
+          }
+          return Image.memory(png, fit: BoxFit.fill, gaplessPlayback: true);
+        },
+      );
+    }
+    return ColorFiltered(colorFilter: _colorFilter, child: inner);
+  }
+
+  /// Full page stack at its natural aspect ratio, with crop applied as a
+  /// window over the full page (so annotation coordinates stay stable).
+  Widget _buildPage(int index, {bool thumb = false, bool interactive = true}) {
+    final ref = _pages[index];
+    final pageStack = LayoutBuilder(
+      builder: (ctx, cons) {
+        final w = cons.maxWidth;
+        final h = cons.maxHeight;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            _pageImage(ref, thumb: thumb),
+            if (!thumb)
+              CustomPaint(
+                painter: _StrokePainter(
+                  strokes: _strokes.where((s) => s.page == index).toList(),
+                  live: (_liveStroke?.page == index) ? _liveStroke : null,
+                ),
+              ),
+            if (!thumb && interactive) ..._overlayImageWidgets(index, w, h),
+            if (!thumb && interactive) ..._notePins(index, w, h),
+            if (!thumb && interactive && _tool != _Tool.none)
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTapDown: _tool == _Tool.sticky
+                      ? (d) => _addStickyNote(
+                          index, d.localPosition.dx / w, d.localPosition.dy / h)
+                      : null,
+                  onPanStart: (d) => _panStart(index, d.localPosition, w, h),
+                  onPanUpdate: (d) => _panUpdate(d.localPosition, w, h),
+                  onPanEnd: (_) => _panEnd(),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+
+    Widget cropped;
+    if (ref.hasCrop) {
+      final cs = ref.croppedSize;
+      cropped = AspectRatio(
+        aspectRatio: cs.width / cs.height,
+        child: LayoutBuilder(
+          builder: (ctx, cons) {
+            final fullW = cons.maxWidth / (1 - ref.cropL - ref.cropR);
+            final fullH = fullW * ref.size.height / ref.size.width;
+            return ClipRect(
+              child: Stack(
+                children: [
+                  Positioned(
+                    left: -ref.cropL * fullW,
+                    top: -ref.cropT * fullH,
+                    width: fullW,
+                    height: fullH,
+                    child: pageStack,
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      );
+    } else {
+      cropped = AspectRatio(
+        aspectRatio: ref.size.width / ref.size.height,
+        child: pageStack,
+      );
+    }
+
+    return RotatedBox(
+      quarterTurns: (ref.rotation ~/ 90) % 4,
+      child: Container(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(thumb ? 6 : 10),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.14),
+              blurRadius: thumb ? 4 : 14,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: cropped,
+      ),
+    );
+  }
+
+  List<Widget> _notePins(int page, double w, double h) {
+    return _notes.where((n) => n.page == page).map((n) {
+      return Positioned(
+        left: n.x * w - 14,
+        top: n.y * h - 14,
+        child: GestureDetector(
+          onTap: () => _showNote(n),
+          child: Container(
+            width: 28,
+            height: 28,
+            decoration: const BoxDecoration(
+              color: Color(0xFFFFD60A),
+              shape: BoxShape.circle,
+              boxShadow: [BoxShadow(color: Colors.black26, blurRadius: 4)],
+            ),
+            child: const Icon(Icons.sticky_note_2,
+                size: 16, color: Color(0xFF6B5510)),
+          ),
+        ),
+      );
+    }).toList();
+  }
+
+  List<Widget> _overlayImageWidgets(int page, double w, double h) {
+    return _images.where((im) => im.page == page).map((im) {
+      final selected = identical(im, _selectedImage);
+      final boxW = im.w * w;
+      final boxH = im.h * h;
+      // Crop window over the full photo, same trick as page crop.
+      final fullW = boxW / math.max(0.1, 1 - im.cropL - im.cropR);
+      final fullH = boxH / math.max(0.1, 1 - im.cropT - im.cropB);
+      return Positioned(
+        left: im.x * w,
+        top: im.y * h,
+        width: boxW,
+        height: boxH,
+        child: GestureDetector(
+          onTap: () => setState(() => _selectedImage = im),
+          onPanUpdate: _tool == _Tool.none
+              ? (d) => setState(() {
+                    _selectedImage = im;
+                    im.x = (im.x + d.delta.dx / w).clamp(0.0, 1 - im.w);
+                    im.y = (im.y + d.delta.dy / h).clamp(0.0, 1 - im.h);
+                    _markEdited();
+                  })
+              : null,
+          child: Transform.rotate(
+            angle: im.rotation * math.pi / 180,
+            child: Container(
+              decoration: BoxDecoration(
+                border: Border.all(
+                  color: selected ? kPrimary : Colors.transparent,
+                  width: 2.5,
+                ),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: ClipRect(
+                child: Stack(
+                  children: [
+                    Positioned(
+                      left: -im.cropL * fullW,
+                      top: -im.cropT * fullH,
+                      width: fullW,
+                      height: fullH,
+                      child: Image.memory(im.bytes, fit: BoxFit.fill),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }).toList();
+  }
+
+  // ----- drawing gestures -----
+
+  void _panStart(int page, Offset pos, double w, double h) {
+    final p = Offset(
+        (pos.dx / w).clamp(0.0, 1.0), (pos.dy / h).clamp(0.0, 1.0));
+    if (_tool == _Tool.eraser) {
+      _erasePage = page;
+      _eraseAt(page, p);
+      return;
+    }
+    if (_tool == _Tool.sticky || _tool == _Tool.none) return;
+    final width = switch (_tool) {
+      _Tool.highlighter || _Tool.highlight => 0.028,
+      _Tool.underline || _Tool.strikethrough => 0.004,
+      _ => _inkWidth,
+    };
+    setState(() {
+      _liveStroke = _Stroke(page, _tool, _inkColor.toARGB32(), width, [p]);
+    });
+  }
+
+  void _panUpdate(Offset pos, double w, double h) {
+    final p = Offset(
+        (pos.dx / w).clamp(0.0, 1.0), (pos.dy / h).clamp(0.0, 1.0));
+    if (_tool == _Tool.eraser && _liveStroke == null) {
+      _eraseAt(_erasePage, p);
+      return;
+    }
+    final s = _liveStroke;
+    if (s == null) return;
+    setState(() {
+      if (s.tool == _Tool.pen || s.tool == _Tool.highlighter) {
+        s.pts.add(p);
+      } else if (s.pts.length == 1) {
+        s.pts.add(p);
+      } else {
+        s.pts[1] = p; // shapes / lines: start + current end
+      }
+    });
+  }
+
+  void _panEnd() {
+    final s = _liveStroke;
+    if (s == null) return;
+    setState(() {
+      _liveStroke = null;
+      if (s.pts.length > 1) {
+        _strokes.add(s);
+        _markEdited();
+      }
+    });
+    _persistAnnotations();
+    showActionFeedback(context, FeedbackKind.annotate, big: false);
+  }
+
+  void _eraseAt(int page, Offset p) {
+    final before = _strokes.length;
+    setState(() {
+      _strokes.removeWhere((s) =>
+          s.page == page &&
+          s.pts.any((q) => (q - p).distance < 0.035));
+      if (_strokes.length != before) _markEdited();
+    });
+    if (_strokes.length != before) _persistAnnotations();
+  }
+
+  // ----- layouts -----
+
+  Widget _zoomable(Widget child) {
+    return InteractiveViewer(
+      minScale: 1,
+      maxScale: 5,
+      panEnabled: _tool == _Tool.none,
+      scaleEnabled: _tool == _Tool.none,
+      child: Center(child: child),
+    );
+  }
+
+  Widget _insertSeparator(int afterPage) {
+    return SizedBox(
+      height: 44,
+      child: Center(
+        child: OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(150, 36),
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(99)),
+          ),
+          onPressed: () => _insertPageMenu(afterPage),
+          icon: const Icon(Icons.add, size: 18),
+          label: Text(afterPage >= _pageCount - 1
+              ? 'Add page at end'
+              : 'Add page here'),
+        ),
+      ),
+    );
+  }
+
+  Widget _continuousList() {
+    return ListView.builder(
+      controller: _scrollCtrl,
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
+      // page, "+" separator, page, "+" separator, ... (also after last)
+      itemCount: _pageCount * 2,
+      itemBuilder: (ctx, i) {
+        if (i.isOdd) return _insertSeparator(i ~/ 2);
+        final page = i ~/ 2;
+        return GestureDetector(
+          onTap: () {
+            if (_current != page) {
+              setState(() => _current = page);
+              _persistPosition();
+            }
+          },
+          child: _buildPage(page),
+        );
+      },
+    );
+  }
+
+  Widget _singlePage() {
+    return PageView.builder(
+      controller: _pageCtrl,
+      itemCount: _pageCount,
+      onPageChanged: (i) {
+        setState(() => _current = i);
+        _persistPosition();
+      },
+      itemBuilder: (ctx, i) => Padding(
+        padding: const EdgeInsets.all(12),
+        child: _zoomable(_buildPage(i)),
+      ),
+    );
+  }
+
+  Widget _twoPage() {
+    final pairs = (_pageCount + 1) ~/ 2;
+    return PageView.builder(
+      controller: _pairCtrl,
+      itemCount: pairs,
+      onPageChanged: (i) {
+        setState(() => _current = math.min(i * 2, _pageCount - 1));
+        _persistPosition();
+      },
+      itemBuilder: (ctx, pair) {
+        final left = pair * 2;
+        final right = left + 1;
+        return Padding(
+          padding: const EdgeInsets.all(10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(child: _zoomable(_buildPage(left))),
+              const SizedBox(width: 8),
+              Expanded(
+                child: right < _pageCount
+                    ? _zoomable(_buildPage(right))
+                    : const SizedBox.shrink(),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _splitView() {
+    Widget side(String label, int page, ValueChanged<int> onChanged) {
+      return Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            child: Row(
+              children: [
+                Text(label,
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w800, color: kInk)),
+                IconButton(
+                  icon: const Icon(Icons.chevron_left),
+                  onPressed: page > 0 ? () => onChanged(page - 1) : null,
+                ),
+                Expanded(
+                  child: DropdownButton<int>(
+                    isExpanded: true,
+                    value: page.clamp(0, _pageCount - 1),
+                    items: List.generate(
+                      _pageCount,
+                      (i) => DropdownMenuItem(
+                          value: i, child: Text('Page ${i + 1}')),
+                    ),
+                    onChanged: (v) {
+                      if (v != null) onChanged(v);
+                    },
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.chevron_right),
+                  onPressed:
+                      page < _pageCount - 1 ? () => onChanged(page + 1) : null,
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: _zoomable(_buildPage(page.clamp(0, _pageCount - 1))),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Row(
+      children: [
+        Expanded(
+            child: side('Left', _splitA, (v) => setState(() => _splitA = v))),
+        const VerticalDivider(width: 1),
+        Expanded(
+            child: side('Right', _splitB, (v) => setState(() => _splitB = v))),
+      ],
+    );
+  }
+
+  Widget _reflowView() {
+    final text = _pageText(_current).trim();
+    final dark = _viewMode == _ViewMode.dark || _viewMode == _ViewMode.night;
+    final bg = switch (_viewMode) {
+      _ViewMode.normal => Colors.white,
+      _ViewMode.sepia => const Color(0xFFFBF0D9),
+      _ViewMode.dark => const Color(0xFF332C47),
+      _ViewMode.night => const Color(0xFF100D18),
+    };
+    final fg = dark ? const Color(0xFFF1EAFE) : kInk;
+    final words = text.isEmpty
+        ? <String>[]
+        : text.split(RegExp(r'\s+')).take(2500).toList();
+    final query = _searchQuery.toLowerCase();
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
+          child: Row(
+            children: [
+              const Icon(Icons.text_fields, size: 20, color: kMuted),
+              const SizedBox(width: 6),
+              const Text('Text size'),
+              Expanded(
+                child: Slider(
+                  value: _reflowFont,
+                  min: 13,
+                  max: 28,
+                  divisions: 15,
+                  label: _reflowFont.round().toString(),
+                  onChanged: (v) => setState(() => _reflowFont = v),
+                ),
+              ),
+              ChoiceChip(
+                label: const Text('Tap words'),
+                selected: !_reflowSelectable,
+                onSelected: (_) =>
+                    setState(() => _reflowSelectable = false),
+              ),
+              const SizedBox(width: 6),
+              ChoiceChip(
+                label: const Text('Select text'),
+                selected: _reflowSelectable,
+                onSelected: (_) => setState(() => _reflowSelectable = true),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: Container(
+            margin: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(20),
+              boxShadow: [
+                BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.08),
+                    blurRadius: 12)
+              ],
+            ),
+            child: text.isEmpty
+                ? Center(
+                    child: Text(
+                      'No extractable text on this page.\n'
+                      'It may be a scanned image page — try OCR from the tools.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: fg.withValues(alpha: 0.7)),
+                    ),
+                  )
+                : SingleChildScrollView(
+                    child: _reflowSelectable
+                        ? SelectableText(
+                            text,
+                            style: TextStyle(
+                                fontSize: _reflowFont, height: 1.55, color: fg),
+                          )
+                        : Wrap(
+                            spacing: 5,
+                            runSpacing: 7,
+                            children: words.map((word) {
+                              final hit = query.isNotEmpty &&
+                                  word.toLowerCase().contains(query);
+                              return GestureDetector(
+                                onTap: () => _wordPopup(word),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 2, vertical: 1),
+                                  decoration: hit
+                                      ? BoxDecoration(
+                                          color: const Color(0xFFFFE082),
+                                          borderRadius:
+                                              BorderRadius.circular(4),
+                                        )
+                                      : null,
+                                  child: Text(
+                                    word,
+                                    style: TextStyle(
+                                        fontSize: _reflowFont,
+                                        height: 1.35,
+                                        color: hit ? kInk : fg),
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                  ),
+          ),
+        ),
+        if (!_reflowSelectable)
+          const Padding(
+            padding: EdgeInsets.only(bottom: 8),
+            child: Text('Tap any word for its meaning',
+                style: TextStyle(color: kMuted, fontSize: 12.5)),
+          ),
+      ],
+    );
+  }
+
+  Widget _body() {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_bytes == null || _pageCount == 0) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.menu_book, size: 64, color: kMuted),
+              const SizedBox(height: 14),
+              const Text('Open a PDF to start reading',
+                  style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                      color: kInk)),
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: _pickPdf,
+                icon: const Icon(Icons.folder_open),
+                label: const Text('Open PDF'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    final content = switch (_layout) {
+      _LayoutMode.single => _singlePage(),
+      _LayoutMode.continuous => _continuousList(),
+      _LayoutMode.twoPage => _twoPage(),
+      _LayoutMode.autoScroll => _continuousList(),
+      _LayoutMode.reflow => _reflowView(),
+      _LayoutMode.split => _splitView(),
+    };
+    return Container(color: _readerBg, child: content);
+  }
+
+  // ----- page insertion (the "+" between pages) -----
+
+  void _shiftAnnotations(int fromPage, int delta) {
+    for (final s in _strokes) {
+      if (s.page >= fromPage) s.page += delta;
+    }
+    for (final n in _notes) {
+      if (n.page >= fromPage) n.page += delta;
+    }
+    for (final b in _bookmarks) {
+      if (b.page >= fromPage) b.page += delta;
+    }
+    for (final im in _images) {
+      if (im.page >= fromPage) im.page += delta;
+    }
+  }
+
+  Future<void> _insertPageMenu(int afterPage) async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      shape: _sheetShape,
+      builder: (ctx) => _sheet(
+        ctx,
+        afterPage >= _pageCount - 1
+            ? 'Add a page at the end'
+            : 'Add a page after page ${afterPage + 1}',
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            FilledButton.icon(
+              onPressed: () => Navigator.pop(ctx, 'blank'),
+              icon: const Icon(Icons.note_add_outlined),
+              label: const Text('Blank page (same size)'),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.pop(ctx, 'photo'),
+              icon: const Icon(Icons.photo_library),
+              label: const Text('Gallery photo page (auto-fit)'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+    final neighbour = _pages[afterPage.clamp(0, _pageCount - 1)];
+    if (choice == 'blank') {
+      setState(() {
+        _shiftAnnotations(afterPage + 1, 1);
+        _pages.insert(afterPage + 1, _PageRef(size: neighbour.size));
+        _markEdited();
+      });
+      _persistAnnotations();
+      showActionFeedback(context, FeedbackKind.add,
+          message: 'Blank page added');
+    } else {
+      final picked =
+          await ImagePicker().pickImage(source: ImageSource.gallery);
+      if (picked == null || !mounted) return;
+      final bytes = await picked.readAsBytes();
+      setState(() {
+        _shiftAnnotations(afterPage + 1, 1);
+        _pages.insert(
+            afterPage + 1, _PageRef(photo: bytes, size: neighbour.size));
+        _markEdited();
+      });
+      _persistAnnotations();
+      if (mounted) {
+        showActionFeedback(context, FeedbackKind.image,
+            message: 'Photo page added');
+      }
+    }
+  }
+
+  // ----- gallery photo on top of the current page -----
+
+  Future<void> _addImageToPage() async {
+    final picked =
+        await ImagePicker().pickImage(source: ImageSource.gallery);
+    if (picked == null || !mounted) return;
+    final bytes = await picked.readAsBytes();
+    final im = _OverlayImage(_current, bytes);
+    // Match the photo's own aspect ratio as closely as normalised
+    // coordinates allow.
+    final decoded = img.decodeImage(bytes);
+    final page = _pages[_current].size;
+    if (decoded != null && decoded.height > 0) {
+      final photoAspect = decoded.width / decoded.height;
+      im.h = (im.w * page.width / page.height) / photoAspect;
+      im.h = im.h.clamp(0.08, 0.85);
+    }
+    setState(() {
+      _images.add(im);
+      _selectedImage = im;
+      _tool = _Tool.none;
+      _markEdited();
+    });
+    if (mounted) {
+      showActionFeedback(context, FeedbackKind.image,
+          message: 'Photo added — drag to move it');
+    }
+  }
+
+  Future<void> _cropImageDialog(_OverlayImage im) async {
+    var l = im.cropL, t = im.cropT, r = im.cropR, b = im.cropB;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          Widget slider(String label, double v, ValueChanged<double> f) =>
+              Row(children: [
+                SizedBox(width: 64, child: Text(label)),
+                Expanded(
+                  child: Slider(
+                    value: v,
+                    min: 0,
+                    max: 0.45,
+                    divisions: 45,
+                    label: '${(v * 100).round()}%',
+                    onChanged: (x) => setLocal(() => f(x)),
+                  ),
+                ),
+                Text('${(v * 100).round()}%'),
+              ]);
+          return AlertDialog(
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+            title: const Text('Crop photo'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                slider('Left', l, (v) => l = v),
+                slider('Top', t, (v) => t = v),
+                slider('Right', r, (v) => r = v),
+                slider('Bottom', b, (v) => b = v),
+              ],
+            ),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Cancel')),
+              FilledButton(
+                style:
+                    FilledButton.styleFrom(minimumSize: const Size(90, 48)),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Apply'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (ok == true && mounted) {
+      setState(() {
+        im.cropL = l;
+        im.cropT = t;
+        im.cropR = r;
+        im.cropB = b;
+        _markEdited();
+      });
+      showActionFeedback(context, FeedbackKind.edit,
+          message: 'Photo cropped', big: false);
+    }
+  }
+
+  Widget _selectedImageBar() {
+    final im = _selectedImage!;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: [
+          BoxShadow(
+              color: Colors.black.withValues(alpha: 0.12), blurRadius: 10)
+        ],
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.image, color: kPrimary),
+          const SizedBox(width: 4),
+          const Text('Size'),
+          Expanded(
+            child: Slider(
+              value: im.w,
+              min: 0.12,
+              max: 1.0,
+              onChanged: (v) => setState(() {
+                final ratio = im.h / im.w;
+                im.w = v;
+                im.h = (v * ratio).clamp(0.05, 1.0);
+                im.x = im.x.clamp(0.0, 1 - im.w);
+                im.y = im.y.clamp(0.0, 1 - im.h);
+                _markEdited();
+              }),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Crop photo',
+            icon: const Icon(Icons.crop),
+            onPressed: () => _cropImageDialog(im),
+          ),
+          IconButton(
+            tooltip: 'Rotate photo',
+            icon: const Icon(Icons.rotate_right),
+            onPressed: () {
+              setState(() {
+                im.rotation = (im.rotation + 90) % 360;
+                _markEdited();
+              });
+              showActionFeedback(context, FeedbackKind.rotate, big: false);
+            },
+          ),
+          IconButton(
+            tooltip: 'Delete photo',
+            icon: const Icon(Icons.delete, color: Color(0xFFE63946)),
+            onPressed: () {
+              setState(() {
+                _images.remove(im);
+                _selectedImage = null;
+                _markEdited();
+              });
+              showActionFeedback(context, FeedbackKind.delete,
+                  message: 'Photo removed', big: false);
+            },
+          ),
+          IconButton(
+            tooltip: 'Done',
+            icon: const Icon(Icons.check_circle, color: Color(0xFF00B4A2)),
+            onPressed: () => setState(() => _selectedImage = null),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ----- rotate / crop current page -----
+
+  void _rotateCurrentPage() {
+    if (_pageCount == 0) return;
+    setState(() {
+      final ref = _pages[_current];
+      ref.rotation = (ref.rotation + 90) % 360;
+      _markEdited();
+    });
+    showActionFeedback(context, FeedbackKind.rotate,
+        message: 'Page ${_current + 1} rotated 90°', big: false);
+  }
+
+  Future<void> _cropPageDialog() async {
+    if (_pageCount == 0) return;
+    final ref = _pages[_current];
+    var l = ref.cropL, t = ref.cropT, r = ref.cropR, b = ref.cropB;
+    var applyAll = false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          Widget slider(String label, double v, ValueChanged<double> f) =>
+              Row(children: [
+                SizedBox(width: 64, child: Text(label)),
+                Expanded(
+                  child: Slider(
+                    value: v,
+                    min: 0,
+                    max: 0.45,
+                    divisions: 45,
+                    label: '${(v * 100).round()}%',
+                    onChanged: (x) => setLocal(() => f(x)),
+                  ),
+                ),
+                Text('${(v * 100).round()}%'),
+              ]);
+          return AlertDialog(
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+            title: Text('Crop page ${_current + 1}'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                    'Trim margins from the edges. The crop is applied when you save.',
+                    style: TextStyle(color: kMuted)),
+                const SizedBox(height: 8),
+                slider('Left', l, (v) => l = v),
+                slider('Top', t, (v) => t = v),
+                slider('Right', r, (v) => r = v),
+                slider('Bottom', b, (v) => b = v),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Apply to all pages'),
+                  value: applyAll,
+                  onChanged: (v) => setLocal(() => applyAll = v),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => setLocal(() => l = t = r = b = 0),
+                child: const Text('Reset'),
+              ),
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Cancel')),
+              FilledButton(
+                style:
+                    FilledButton.styleFrom(minimumSize: const Size(90, 48)),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Apply'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (ok == true && mounted) {
+      setState(() {
+        final targets = applyAll ? _pages : [ref];
+        for (final p in targets) {
+          p.cropL = l;
+          p.cropT = t;
+          p.cropR = r;
+          p.cropB = b;
+        }
+        _markEdited();
+      });
+      showActionFeedback(context, FeedbackKind.edit,
+          message: applyAll ? 'Cropped all pages' : 'Page cropped',
+          big: false);
+    }
+  }
+
+  // ----- sticky notes + tagged bookmarks -----
+
+  Future<void> _addStickyNote(int page, double x, double y) async {
+    final ctrl = TextEditingController();
+    final text = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        title: const Text('Sticky note'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          maxLines: 4,
+          decoration: const InputDecoration(hintText: 'Write your note…'),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size(90, 48)),
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('Pin it'),
+          ),
+        ],
+      ),
+    );
+    if (text == null || text.isEmpty || !mounted) return;
+    setState(() {
+      _notes.add(_Note(page, x, y, text));
+      _markEdited();
+    });
+    _persistAnnotations();
+    showActionFeedback(context, FeedbackKind.annotate,
+        message: 'Note pinned', big: false);
+  }
+
+  Future<void> _showNote(_Note note) async {
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        title: Text('Note · page ${note.page + 1}'),
+        content: Text(note.text, style: const TextStyle(height: 1.45)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, 'delete'),
+              child: const Text('Delete',
+                  style: TextStyle(color: Color(0xFFE63946)))),
+          FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size(90, 48)),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+    if (action == 'delete' && mounted) {
+      setState(() {
+        _notes.remove(note);
+        _markEdited();
+      });
+      _persistAnnotations();
+      showActionFeedback(context, FeedbackKind.delete,
+          message: 'Note deleted', big: false);
+    }
+  }
+
+  Future<void> _addBookmark() async {
+    const tags = ['Exam Imp', 'Formula', 'Revision'];
+    var tag = tags.first;
+    final customCtrl = TextEditingController();
+    final noteCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+          title: Text('Bookmark page ${_current + 1}'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final t in tags)
+                    ChoiceChip(
+                      label: Text(t),
+                      selected: tag == t,
+                      onSelected: (_) => setLocal(() => tag = t),
+                    ),
+                  ChoiceChip(
+                    label: const Text('Custom'),
+                    selected: tag == 'Custom',
+                    onSelected: (_) => setLocal(() => tag = 'Custom'),
+                  ),
+                ],
+              ),
+              if (tag == 'Custom') ...[
+                const SizedBox(height: 10),
+                TextField(
+                  controller: customCtrl,
+                  decoration:
+                      const InputDecoration(hintText: 'Your tag name'),
+                ),
+              ],
+              const SizedBox(height: 10),
+              TextField(
+                controller: noteCtrl,
+                decoration: const InputDecoration(
+                    hintText: 'Short note (optional)'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel')),
+            FilledButton(
+              style: FilledButton.styleFrom(minimumSize: const Size(90, 48)),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final finalTag = tag == 'Custom'
+        ? (customCtrl.text.trim().isEmpty
+            ? 'Custom'
+            : customCtrl.text.trim())
+        : tag;
+    setState(() {
+      _bookmarks.removeWhere(
+          (b) => b.page == _current && b.tag == finalTag);
+      _bookmarks.add(_Bookmark(_current, finalTag, noteCtrl.text.trim()));
+      _bookmarks.sort((a, b) => a.page.compareTo(b.page));
+    });
+    _persistAnnotations();
+    showActionFeedback(context, FeedbackKind.star,
+        message: 'Bookmarked · $finalTag', big: false);
+  }
+
+  // ----- annotation toolbar -----
+
+  Widget _annotationBar() {
+    final tools = <(_Tool, IconData, String)>[
+      (_Tool.pen, Icons.edit, 'Pen'),
+      (_Tool.highlighter, Icons.highlight, 'Highlighter'),
+      (_Tool.underline, Icons.format_underline, 'Underline'),
+      (_Tool.strikethrough, Icons.format_strikethrough, 'Strikethrough'),
+      (_Tool.highlight, Icons.border_color, 'Highlight box'),
+      (_Tool.rect, Icons.crop_square, 'Rectangle'),
+      (_Tool.circle, Icons.circle_outlined, 'Circle'),
+      (_Tool.line, Icons.horizontal_rule, 'Line'),
+      (_Tool.arrow, Icons.north_east, 'Arrow'),
+      (_Tool.sticky, Icons.sticky_note_2, 'Sticky note'),
+      (_Tool.eraser, Icons.auto_fix_off, 'Eraser'),
+    ];
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+              color: Colors.black.withValues(alpha: 0.12), blurRadius: 10)
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final (tool, icon, label) in tools)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: ChoiceChip(
+                      avatar: Icon(icon, size: 17),
+                      label: Text(label),
+                      selected: _tool == tool,
+                      onSelected: (_) => setState(() => _tool = tool),
+                    ),
+                  ),
+                IconButton(
+                  tooltip: 'Undo last drawing',
+                  icon: const Icon(Icons.undo),
+                  onPressed: _strokes.isEmpty
+                      ? null
+                      : () {
+                          setState(() {
+                            _strokes.removeLast();
+                            _markEdited();
+                          });
+                          _persistAnnotations();
+                        },
+                ),
+                IconButton(
+                  tooltip: 'Clear drawings on this page',
+                  icon: const Icon(Icons.layers_clear),
+                  onPressed: () {
+                    setState(() {
+                      _strokes.removeWhere((s) => s.page == _current);
+                      _markEdited();
+                    });
+                    _persistAnnotations();
+                    showActionFeedback(context, FeedbackKind.delete,
+                        message: 'Page drawings cleared', big: false);
+                  },
+                ),
+                IconButton(
+                  tooltip: 'Done annotating',
+                  icon: const Icon(Icons.check_circle,
+                      color: Color(0xFF00B4A2)),
+                  onPressed: () => setState(() => _tool = _Tool.none),
+                ),
+              ],
+            ),
+          ),
+          Row(
+            children: [
+              for (final c in _palette)
+                GestureDetector(
+                  onTap: () => setState(() => _inkColor = c),
+                  child: Container(
+                    margin: const EdgeInsets.only(right: 8),
+                    width: 28,
+                    height: 28,
+                    decoration: BoxDecoration(
+                      color: c,
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: _inkColor == c
+                            ? kInk
+                            : Colors.black.withValues(alpha: 0.15),
+                        width: _inkColor == c ? 3 : 1,
+                      ),
+                    ),
+                  ),
+                ),
+              const SizedBox(width: 2),
+              const Text('Width', style: TextStyle(fontSize: 12.5)),
+              Expanded(
+                child: Slider(
+                  value: _inkWidth,
+                  min: 0.002,
+                  max: 0.02,
+                  onChanged: (v) => setState(() => _inkWidth = v),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ----- view / layout settings sheet -----
+
+  void _setLayout(_LayoutMode layout) {
+    _stopAutoScroll();
+    setState(() => _layout = layout);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _jumpTo(_current, animate: false);
+    });
+  }
+
+  void _startAutoScroll() {
+    _autoTimer?.cancel();
+    setState(() => _autoPlaying = true);
+    _autoTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
+      if (!_scrollCtrl.hasClients) return;
+      final next = _scrollCtrl.offset + _autoSpeed * 0.05;
+      if (next >= _scrollCtrl.position.maxScrollExtent) {
+        _stopAutoScroll();
+        return;
+      }
+      _scrollCtrl.jumpTo(next);
+    });
+  }
+
+  void _stopAutoScroll() {
+    _autoTimer?.cancel();
+    _autoTimer = null;
+    if (_autoPlaying && mounted) setState(() => _autoPlaying = false);
+  }
+
+  Future<void> _settingsSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      shape: _sheetShape,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          void refresh(VoidCallback f) {
+            setState(f);
+            setLocal(() {});
+          }
+
+          Widget section(String title) => Padding(
+                padding: const EdgeInsets.only(top: 14, bottom: 8),
+                child: Text(title,
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w800, color: kInk)),
+              );
+
+          return _sheet(
+            ctx,
+            'Reader settings',
+            SizedBox(
+              height: MediaQuery.of(ctx).size.height * 0.66,
+              child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  section('Reading mode'),
+                  Wrap(spacing: 8, runSpacing: 8, children: [
+                    for (final (mode, label, icon) in [
+                      (_ViewMode.normal, 'Normal', Icons.light_mode),
+                      (_ViewMode.dark, 'Dark', Icons.dark_mode),
+                      (_ViewMode.sepia, 'Sepia', Icons.menu_book),
+                      (_ViewMode.night, 'Night invert', Icons.nightlight),
+                    ])
+                      ChoiceChip(
+                        avatar: Icon(icon, size: 17),
+                        label: Text(label),
+                        selected: _viewMode == mode,
+                        onSelected: (_) =>
+                            refresh(() => _viewMode = mode),
+                      ),
+                  ]),
+                  section('Layout'),
+                  Wrap(spacing: 8, runSpacing: 8, children: [
+                    for (final (layout, label, icon) in [
+                      (_LayoutMode.single, 'Single page', Icons.description),
+                      (
+                        _LayoutMode.continuous,
+                        'Continuous scroll',
+                        Icons.view_day
+                      ),
+                      (_LayoutMode.twoPage, 'Two-page spread', Icons.book),
+                      (
+                        _LayoutMode.autoScroll,
+                        'Auto-scroll',
+                        Icons.play_circle_outline
+                      ),
+                      (_LayoutMode.reflow, 'Text reflow', Icons.text_fields),
+                      (
+                        _LayoutMode.split,
+                        'Split screen',
+                        Icons.vertical_split
+                      ),
+                    ])
+                      ChoiceChip(
+                        avatar: Icon(icon, size: 17),
+                        label: Text(label),
+                        selected: _layout == layout,
+                        onSelected: (_) {
+                          _setLayout(layout);
+                          setLocal(() {});
+                        },
+                      ),
+                  ]),
+                  if (_layout == _LayoutMode.autoScroll) ...[
+                    section('Auto-scroll speed'),
+                    Row(children: [
+                      IconButton(
+                        icon: Icon(_autoPlaying
+                            ? Icons.pause_circle
+                            : Icons.play_circle),
+                        onPressed: () {
+                          _autoPlaying
+                              ? _stopAutoScroll()
+                              : _startAutoScroll();
+                          setLocal(() {});
+                        },
+                      ),
+                      Expanded(
+                        child: Slider(
+                          value: _autoSpeed,
+                          min: 10,
+                          max: 160,
+                          divisions: 30,
+                          label: '${_autoSpeed.round()} px/s',
+                          onChanged: (v) =>
+                              refresh(() => _autoSpeed = v),
+                        ),
+                      ),
+                      Text('${_autoSpeed.round()} px/s'),
+                    ]),
+                  ],
+                  section('Brightness'),
+                  Row(children: [
+                    const Icon(Icons.brightness_low, color: kMuted),
+                    Expanded(
+                      child: Slider(
+                        value: _brightness,
+                        min: 0.3,
+                        max: 1.0,
+                        onChanged: (v) async {
+                          refresh(() => _brightness = v);
+                          final p = await SharedPreferences.getInstance();
+                          await p.setDouble('reader_brightness', v);
+                        },
+                      ),
+                    ),
+                    const Icon(Icons.brightness_high, color: kMuted),
+                  ]),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Keep screen on while reading'),
+                    subtitle: const Text(
+                        'Saved as a preference. Note: this build has no '
+                        'wakelock plugin, so the phone may still sleep '
+                        'after its normal timeout.'),
+                    value: _keepScreenOn,
+                    onChanged: (v) async {
+                      refresh(() => _keepScreenOn = v);
+                      final p = await SharedPreferences.getInstance();
+                      await p.setBool('reader_keep_on', v);
+                    },
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Tip: pinch to zoom in single, two-page and split '
+                    'layouts. Your last page is remembered automatically.',
+                    style: TextStyle(color: kMuted, height: 1.4),
+                  ),
+                ],
+              ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  // ----- drawer: thumbnails / contents / bookmarks -----
+
+  Widget _drawer() {
+    return Drawer(
+      backgroundColor: const Color(0xFFFFFBF4),
+      child: SafeArea(
+        child: DefaultTabController(
+          length: 3,
+          child: Column(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.picture_as_pdf,
+                    color: Color(0xFFE63946)),
+                title: Text(_name,
+                    maxLines: 2, overflow: TextOverflow.ellipsis),
+                subtitle: Text('$_pageCount pages · '
+                    '${(_progress * 100).round()}% read'),
+              ),
+              const TabBar(
+                labelColor: kPrimary,
+                tabs: [
+                  Tab(icon: Icon(Icons.grid_view), text: 'Pages'),
+                  Tab(icon: Icon(Icons.toc), text: 'Contents'),
+                  Tab(icon: Icon(Icons.bookmark), text: 'Bookmarks'),
+                ],
+              ),
+              Expanded(
+                child: TabBarView(
+                  children: [
+                    // Thumbnails
+                    GridView.builder(
+                      padding: const EdgeInsets.all(12),
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 3,
+                        crossAxisSpacing: 10,
+                        mainAxisSpacing: 10,
+                        childAspectRatio: 0.68,
+                      ),
+                      itemCount: _pageCount,
+                      itemBuilder: (ctx, i) => GestureDetector(
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _jumpTo(i);
+                        },
+                        child: Column(
+                          children: [
+                            Expanded(
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  border: Border.all(
+                                    color: i == _current
+                                        ? kPrimary
+                                        : Colors.transparent,
+                                    width: 2.5,
+                                  ),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: _buildPage(i,
+                                    thumb: true, interactive: false),
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text('${i + 1}',
+                                style: TextStyle(
+                                  fontWeight: i == _current
+                                      ? FontWeight.w800
+                                      : FontWeight.normal,
+                                  color: i == _current ? kPrimary : kMuted,
+                                )),
+                          ],
+                        ),
+                      ),
+                    ),
+                    // Contents
+                    _toc.isEmpty
+                        ? ListView.builder(
+                            itemCount: _pageCount,
+                            itemBuilder: (ctx, i) {
+                              final text = _textCache[_pages[i].orig];
+                              final heading = (text ?? '')
+                                  .split('\n')
+                                  .map((s) => s.trim())
+                                  .firstWhere((s) => s.length > 3,
+                                      orElse: () => '');
+                              return ListTile(
+                                leading: CircleAvatar(
+                                  radius: 16,
+                                  backgroundColor: const Color(0xFFEAF2FF),
+                                  child: Text('${i + 1}',
+                                      style: const TextStyle(
+                                          fontSize: 12, color: kPrimary)),
+                                ),
+                                title: Text(
+                                  heading.isEmpty
+                                      ? 'Page ${i + 1}'
+                                      : heading,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                onTap: () {
+                                  Navigator.pop(ctx);
+                                  _jumpTo(i);
+                                },
+                              );
+                            },
+                          )
+                        : ListView(
+                            children: [
+                              for (final e in _toc)
+                                ListTile(
+                                  contentPadding: EdgeInsets.only(
+                                      left: 16.0 + e.level * 18, right: 16),
+                                  leading: const Icon(Icons.bookmark_border,
+                                      color: kPrimary),
+                                  title: Text(e.title),
+                                  trailing: e.page >= 0
+                                      ? Text('${e.page + 1}')
+                                      : null,
+                                  onTap: e.page < 0
+                                      ? null
+                                      : () {
+                                          Navigator.pop(context);
+                                          _jumpTo(e.page);
+                                        },
+                                ),
+                            ],
+                          ),
+                    // Tagged bookmarks
+                    _bookmarks.isEmpty
+                        ? const Center(
+                            child: Padding(
+                              padding: EdgeInsets.all(20),
+                              child: Text(
+                                'No bookmarks yet.\nUse the bookmark button '
+                                'and tag pages as Exam Imp, Formula or Revision.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(color: kMuted, height: 1.45),
+                              ),
+                            ),
+                          )
+                        : ListView(
+                            children: [
+                              for (final b in _bookmarks)
+                                ListTile(
+                                  leading: const Icon(Icons.bookmark,
+                                      color: Color(0xFFFFB703)),
+                                  title: Text('${b.tag} · page ${b.page + 1}'),
+                                  subtitle:
+                                      b.note.isEmpty ? null : Text(b.note),
+                                  trailing: IconButton(
+                                    icon: const Icon(Icons.delete_outline),
+                                    onPressed: () {
+                                      setState(() => _bookmarks.remove(b));
+                                      _persistAnnotations();
+                                    },
+                                  ),
+                                  onTap: () {
+                                    Navigator.pop(context);
+                                    _jumpTo(b.page);
+                                  },
+                                ),
+                            ],
+                          ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ----- smart search -----
+
+  Future<void> _searchSheet() async {
+    final ctrl = TextEditingController(text: _searchQuery);
+    var caseSensitive = false;
+    var useRegex = false;
+    var hits = <_SearchHit>[];
+    var total = 0;
+    var searched = false;
+    String? regexError;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      shape: _sheetShape,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          void run() {
+            final q = ctrl.text.trim();
+            hits = [];
+            total = 0;
+            regexError = null;
+            searched = true;
+            if (q.isEmpty) {
+              setLocal(() {});
+              return;
+            }
+            RegExp? re;
+            if (useRegex) {
+              try {
+                re = RegExp(q, caseSensitive: caseSensitive);
+              } catch (e) {
+                regexError = 'Invalid pattern: $e';
+                setLocal(() {});
+                return;
+              }
+            }
+            for (var i = 0; i < _pageCount; i++) {
+              final text = _pageText(i);
+              if (text.isEmpty) continue;
+              int count;
+              int firstAt;
+              if (re != null) {
+                final matches = re.allMatches(text).toList();
+                count = matches.length;
+                firstAt = matches.isEmpty ? -1 : matches.first.start;
+              } else {
+                final hay = caseSensitive ? text : text.toLowerCase();
+                final needle = caseSensitive ? q : q.toLowerCase();
+                count = needle.allMatches(hay).length;
+                firstAt = hay.indexOf(needle);
+              }
+              if (count > 0) {
+                total += count;
+                final start = math.max(0, firstAt - 45);
+                final end = math.min(text.length, firstAt + q.length + 65);
+                final snippet = text
+                    .substring(start, end)
+                    .replaceAll(RegExp(r'\s+'), ' ')
+                    .trim();
+                hits.add(_SearchHit(i, count, '…$snippet…'));
+              }
+            }
+            setState(() {
+              _searchQuery = q;
+              _searchTotal = total;
+            });
+            setLocal(() {});
+          }
+
+          return _sheet(
+            ctx,
+            'Smart search',
+            SizedBox(
+              height: MediaQuery.of(ctx).size.height * 0.62,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: ctrl,
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      hintText: 'Search inside this PDF',
+                      prefixIcon: const Icon(Icons.search),
+                      suffixIcon: IconButton(
+                        icon: const Icon(Icons.arrow_forward),
+                        onPressed: run,
+                      ),
+                    ),
+                    onSubmitted: (_) => run(),
+                  ),
+                  Wrap(spacing: 8, children: [
+                    FilterChip(
+                      label: const Text('Case sensitive'),
+                      selected: caseSensitive,
+                      onSelected: (v) => setLocal(() => caseSensitive = v),
+                    ),
+                    FilterChip(
+                      label: const Text('Regex'),
+                      selected: useRegex,
+                      onSelected: (v) => setLocal(() => useRegex = v),
+                    ),
+                  ]),
+                  const SizedBox(height: 8),
+                  if (regexError != null)
+                    Text(regexError!,
+                        style: const TextStyle(color: Color(0xFFE63946)))
+                  else if (searched)
+                    Text(
+                      total == 0
+                          ? 'No matches found.'
+                          : '$total highlight${total == 1 ? '' : 's'} on '
+                              '${hits.length} page${hits.length == 1 ? '' : 's'}. '
+                              'Matches are highlighted in Text reflow view.',
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w700, color: kInk),
+                    ),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: hits.length,
+                      itemBuilder: (_, i) {
+                        final hit = hits[i];
+                        return Card(
+                          child: ListTile(
+                            leading: CircleAvatar(
+                              backgroundColor: const Color(0xFFFFF3C4),
+                              child: Text('${hit.count}',
+                                  style: const TextStyle(
+                                      color: Color(0xFF8A6D00),
+                                      fontWeight: FontWeight.w800)),
+                            ),
+                            title: Text('Page ${hit.page + 1}'),
+                            subtitle: Text(hit.snippet, maxLines: 2),
+                            onTap: () {
+                              Navigator.pop(ctx);
+                              _jumpTo(hit.page);
+                              showActionFeedback(
+                                  context, FeedbackKind.page,
+                                  message:
+                                      '${hit.count} on page ${hit.page + 1}',
+                                  big: false);
+                            },
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  // ----- file info / share / print -----
+
+  Future<void> _fileInfo() async {
+    String title = '', author = '', creator = '', producer = '';
+    try {
+      final dynamic info = _doc!.documentInformation;
+      title = '${info.title ?? ''}';
+      author = '${info.author ?? ''}';
+      creator = '${info.creator ?? ''}';
+      producer = '${info.producer ?? ''}';
+    } catch (_) {}
+    final size = _pageCount > 0 ? _pages.first.size : Size.zero;
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        title: const Text('File information'),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final (k, v) in [
+                ('Name', _name),
+                if (title.trim().isNotEmpty) ('Title', title),
+                if (author.trim().isNotEmpty) ('Author', author),
+                if (creator.trim().isNotEmpty) ('Creator', creator),
+                if (producer.trim().isNotEmpty) ('Producer', producer),
+                ('Pages', '$_pageCount'),
+                ('File size', _fmtBytes(_bytes?.length ?? 0)),
+                (
+                  'First page size',
+                  '${size.width.round()} × ${size.height.round()} pt'
+                ),
+                ('Password protected', _passwordUsed != null ? 'Yes' : 'No'),
+                ('Unsaved edits', _edited ? 'Yes' : 'No'),
+                if (_originalPath != null) ('Location', _originalPath!),
+              ])
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: RichText(
+                    text: TextSpan(
+                      style: const TextStyle(color: kInk, height: 1.4),
+                      children: [
+                        TextSpan(
+                            text: '$k:  ',
+                            style:
+                                const TextStyle(fontWeight: FontWeight.w800)),
+                        TextSpan(text: v),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size(90, 48)),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<Uint8List> _currentBytesForOutput() async =>
+      _edited ? _buildEditedBytes() : _bytes!;
+
+  Future<void> _share() async {
+    try {
+      final bytes = await _currentBytesForOutput();
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}/${safeName(_baseName(_name))}.pdf');
+      await file.writeAsBytes(bytes, flush: true);
+      await Share.shareXFiles([XFile(file.path)], text: _name);
+    } catch (e) {
+      if (mounted) await showError(context, e);
+    }
+  }
+
+  Future<void> _print() async {
+    try {
+      final bytes = await _currentBytesForOutput();
+      showActionFeedback(context, FeedbackKind.print,
+          message: 'Print preview', big: false);
+      await Printing.layoutPdf(
+          onLayout: (_) async => bytes, name: _baseName(_name));
+    } catch (e) {
+      if (mounted) await showError(context, e);
+    }
+  }
+
+  // ----- read aloud (TTS) -----
+
+  List<String> _ttsChunks(String s) {
+    final out = <String>[];
+    var rest = s.replaceAll(RegExp(r'\s+'), ' ').trim();
+    while (rest.length > 350) {
+      var cut = rest.lastIndexOf('. ', 350);
+      if (cut < 100) cut = rest.lastIndexOf(' ', 350);
+      if (cut < 100) cut = 350;
+      out.add(rest.substring(0, cut + 1));
+      rest = rest.substring(cut + 1).trim();
+    }
+    if (rest.isNotEmpty) out.add(rest);
+    return out;
+  }
+
+  Future<void> _speak(String text) async {
+    final chunks = _ttsChunks(text);
+    if (chunks.isEmpty) {
+      _toast(context, 'No text to read on this page');
+      return;
+    }
+    await _tts.stop();
+    try {
+      await _tts.awaitSpeakCompletion(true);
+    } catch (_) {}
+    await _tts.setLanguage(_ttsHindi ? 'hi-IN' : 'en-US');
+    await _tts.setSpeechRate(_ttsRate);
+    _ttsStop = false;
+    if (mounted) setState(() => _ttsPlaying = true);
+    showActionFeedback(context, FeedbackKind.open,
+        message: 'Reading aloud', big: false);
+    for (final chunk in chunks) {
+      if (_ttsStop) break;
+      final r = await _tts.speak(chunk);
+      if (r != 1) break;
+    }
+    if (mounted) setState(() => _ttsPlaying = false);
+  }
+
+  Future<void> _ttsSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      shape: _sheetShape,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => _sheet(
+          ctx,
+          'Read aloud',
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(spacing: 8, children: [
+                ChoiceChip(
+                  label: const Text('English voice'),
+                  selected: !_ttsHindi,
+                  onSelected: (_) {
+                    setState(() => _ttsHindi = false);
+                    setLocal(() {});
+                  },
+                ),
+                ChoiceChip(
+                  label: const Text('Hindi voice'),
+                  selected: _ttsHindi,
+                  onSelected: (_) {
+                    setState(() => _ttsHindi = true);
+                    setLocal(() {});
+                  },
+                ),
+              ]),
+              const SizedBox(height: 10),
+              Row(children: [
+                const Text('Speed'),
+                Expanded(
+                  child: Slider(
+                    value: _ttsRate,
+                    min: 0.25,
+                    max: 0.85,
+                    divisions: 12,
+                    label: _ttsRate.toStringAsFixed(2),
+                    onChanged: (v) {
+                      setState(() => _ttsRate = v);
+                      setLocal(() {});
+                    },
+                  ),
+                ),
+                Text(_ttsRate.toStringAsFixed(2)),
+              ]),
+              const SizedBox(height: 8),
+              FilledButton.icon(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _speak(_pageText(_current));
+                },
+                icon: const Icon(Icons.play_arrow),
+                label: Text('Read current page (${_current + 1})'),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _speak(_allText(maxChars: 40000));
+                },
+                icon: const Icon(Icons.playlist_play),
+                label: const Text('Read all pages'),
+              ),
+              const SizedBox(height: 10),
+              TextButton.icon(
+                onPressed: () async {
+                  _ttsStop = true;
+                  await _tts.stop();
+                  if (mounted) setState(() => _ttsPlaying = false);
+                  if (ctx.mounted) Navigator.pop(ctx);
+                },
+                icon: const Icon(Icons.stop_circle_outlined),
+                label: const Text('Stop reading'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ----- word dictionary popup (reflow tap) -----
+
+  Future<void> _wordPopup(String rawWord) async {
+    final word = rawWord
+        .toLowerCase()
+        .replaceAll(RegExp(r'^[^a-z]+|[^a-z]+$'), '');
+    if (word.isEmpty) return;
+    final entry = _dictionary[word];
+    String? aiMeaning;
+    var translating = false;
+    if (!mounted) return;
+    showActionFeedback(context, FeedbackKind.text, big: false);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+          title: Text(word,
+              style: const TextStyle(
+                  fontWeight: FontWeight.w800, color: kInk)),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (entry != null) ...[
+                Text('Hindi: ${entry.$1}',
+                    style: const TextStyle(
+                        fontSize: 16, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 6),
+                Text(entry.$2, style: const TextStyle(height: 1.45)),
+              ] else
+                const Text(
+                  'This word is not in the built-in offline dictionary '
+                  '(about 200 common study words).',
+                  style: TextStyle(height: 1.45, color: kMuted),
+                ),
+              if (aiMeaning != null) ...[
+                const SizedBox(height: 12),
+                const Text('Translation',
+                    style: TextStyle(fontWeight: FontWeight.w800)),
+                const SizedBox(height: 4),
+                Text(aiMeaning!, style: const TextStyle(height: 1.45)),
+              ],
+              if (translating) ...[
+                const SizedBox(height: 12),
+                const LinearProgressIndicator(),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton.icon(
+              onPressed: () {
+                _tts.setLanguage('en-US');
+                _tts.setSpeechRate(0.45);
+                _tts.speak(word);
+              },
+              icon: const Icon(Icons.volume_up),
+              label: const Text('Say it'),
+            ),
+            TextButton(
+              onPressed: translating
+                  ? null
+                  : () async {
+                      // Offline first; Gemini only if a key is saved.
+                      if (entry != null) {
+                        setLocal(() => aiMeaning =
+                            '$word = ${entry.$1} (offline dictionary)');
+                        return;
+                      }
+                      setLocal(() => translating = true);
+                      final key = await _geminiKey();
+                      String result;
+                      if (key != null) {
+                        result = await _gemini(
+                              key,
+                              'Translate the English word "$word" into Hindi '
+                              'and give a one-line simple English meaning.',
+                            ) ??
+                            'Could not translate right now. Check internet '
+                                'or the saved Gemini key.';
+                      } else {
+                        result =
+                            'Offline translation is limited to the built-in '
+                            'dictionary. Add a Gemini API key in the AI panel '
+                            'for full translation.';
+                      }
+                      if (ctx.mounted) {
+                        setLocal(() {
+                          translating = false;
+                          aiMeaning = result;
+                        });
+                      }
+                    },
+              child: const Text('Translate'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(minimumSize: const Size(80, 44)),
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Close'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ----- AI: Gemini (optional key) + fully offline study tools -----
+
+  Future<String?> _geminiKey() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final key = p.getString('gemini_key')?.trim();
+      return (key == null || key.isEmpty) ? null : key;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Calls Gemini with dart:io only (no http package needed).
+  Future<String?> _gemini(String key, String prompt) async {
+    final client = HttpClient();
+    client.connectionTimeout = const Duration(seconds: 20);
+    try {
+      final uri = Uri.parse(
+          'https://generativelanguage.googleapis.com/v1beta/models/'
+          'gemini-2.0-flash:generateContent?key=$key');
+      final request = await client.postUrl(uri);
+      request.headers.contentType = ContentType.json;
+      request.write(jsonEncode({
+        'contents': [
+          {
+            'parts': [
+              {'text': prompt}
+            ]
+          }
+        ]
+      }));
+      final response =
+          await request.close().timeout(const Duration(seconds: 45));
+      final body = await response.transform(utf8.decoder).join();
+      if (response.statusCode != 200) return null;
+      final j = jsonDecode(body) as Map<String, dynamic>;
+      final candidates = j['candidates'] as List?;
+      if (candidates == null || candidates.isEmpty) return null;
+      final parts =
+          ((candidates.first as Map)['content'] as Map?)?['parts'] as List?;
+      if (parts == null || parts.isEmpty) return null;
+      return parts.map((p) => '${(p as Map)['text'] ?? ''}').join().trim();
+    } catch (_) {
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  List<String> _sentences(String text) => text
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .split(RegExp(r'(?<=[.!?])\s+'))
+      .map((s) => s.trim())
+      .where((s) => s.length > 25)
+      .toList();
+
+  static const _stopWords = {
+    'the', 'and', 'for', 'with', 'that', 'this', 'from', 'are', 'was',
+    'were', 'has', 'have', 'had', 'not', 'but', 'can', 'will', 'its',
+    'their', 'they', 'them', 'then', 'than', 'into', 'also', 'which',
+    'when', 'what', 'each', 'other', 'more', 'such', 'only', 'over',
+    'between', 'these', 'those', 'there', 'where', 'while', 'about',
+  };
+
+  Map<String, int> _wordFreq(String text) {
+    final freq = <String, int>{};
+    for (final w in text.toLowerCase().split(RegExp(r'[^a-z]+'))) {
+      if (w.length < 4 || _stopWords.contains(w)) continue;
+      freq[w] = (freq[w] ?? 0) + 1;
+    }
+    return freq;
+  }
+
+  /// Offline extractive summary: score sentences by keyword frequency.
+  String _offlineSummary(String text) {
+    final sentences = _sentences(text);
+    if (sentences.isEmpty) {
+      return 'Not enough extractable text for a summary. '
+          'This may be a scanned PDF.';
+    }
+    final freq = _wordFreq(text);
+    final scored = <(int, double, String)>[];
+    for (var i = 0; i < sentences.length; i++) {
+      final words = sentences[i].toLowerCase().split(RegExp(r'[^a-z]+'));
+      var score = 0.0;
+      for (final w in words) {
+        score += freq[w] ?? 0;
+      }
+      score = score / math.max(1, words.length);
+      if (i < 3) score *= 1.4; // openings usually carry the main idea
+      scored.add((i, score, sentences[i]));
+    }
+    scored.sort((a, b) => b.$2.compareTo(a.$2));
+    final picked = scored.take(8).toList()
+      ..sort((a, b) => a.$1.compareTo(b.$1));
+    final keywords = (freq.entries.toList()
+          ..sort((a, b) => b.value.compareTo(a.value)))
+        .take(10)
+        .map((e) => e.key)
+        .join(', ');
+    return 'Key points (offline summary):\n\n'
+        '${picked.map((s) => '• ${s.$3}').join('\n\n')}'
+        '${keywords.isEmpty ? '' : '\n\nKeywords: $keywords'}';
+  }
+
+  /// Offline MCQ generator: blank out a keyword, distractors are other
+  /// frequent keywords from the same document.
+  String _offlineMcqs(String text) {
+    final sentences = _sentences(text)
+        .where((s) => s.length > 45 && s.length < 220)
+        .toList();
+    final freq = _wordFreq(text);
+    final keywords = (freq.entries.toList()
+          ..sort((a, b) => b.value.compareTo(a.value)))
+        .map((e) => e.key)
+        .where((w) => w.length >= 5)
+        .take(40)
+        .toList();
+    if (sentences.isEmpty || keywords.length < 4) {
+      return 'Not enough text to make MCQs offline. '
+          'Try a text-based PDF, or add a Gemini key for AI MCQs.';
+    }
+    final rnd = math.Random(42);
+    final out = StringBuffer('Practice MCQs (offline):\n');
+    var made = 0;
+    for (final sentence in sentences) {
+      if (made >= 8) break;
+      final lower = sentence.toLowerCase();
+      String? answer;
+      for (final k in keywords) {
+        if (lower.contains(k)) {
+          answer = k;
+          break;
+        }
+      }
+      if (answer == null) continue;
+      final distractors = keywords.where((k) => k != answer).toList()
+        ..shuffle(rnd);
+      final options = [answer, ...distractors.take(3)]..shuffle(rnd);
+      final question = sentence.replaceFirst(
+          RegExp(RegExp.escape(answer), caseSensitive: false), '_____');
+      out.writeln('\nQ${made + 1}. $question');
+      for (var i = 0; i < options.length; i++) {
+        out.writeln('   ${'ABCD'[i]}. ${options[i]}');
+      }
+      out.writeln(
+          '   Answer: ${'ABCD'[options.indexOf(answer)]}. $answer');
+      made++;
+    }
+    if (made == 0) return 'Could not build MCQs from this text offline.';
+    return out.toString();
+  }
+
+  /// Offline flashcards from "term: definition" lines, "X is defined as…"
+  /// sentences and short heading lines.
+  List<(String, String)> _offlineFlashcards(String text) {
+    final cards = <(String, String)>[];
+    final lines = text
+        .split('\n')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    for (var i = 0; i < lines.length && cards.length < 20; i++) {
+      final line = lines[i];
+      final colon = RegExp(r'^([A-Za-z][A-Za-z ]{2,40})\s*[:\-–]\s*(.{20,})$')
+          .firstMatch(line);
+      if (colon != null) {
+        cards.add((colon.group(1)!.trim(), colon.group(2)!.trim()));
+        continue;
+      }
+      final defined = RegExp(
+              r'^(.{3,60}?)\s+(?:is defined as|means|refers to)\s+(.{15,})$',
+              caseSensitive: false)
+          .firstMatch(line);
+      if (defined != null) {
+        cards.add((defined.group(1)!.trim(), defined.group(2)!.trim()));
+        continue;
+      }
+      // Short heading line followed by a longer explanation line.
+      if (line.length <= 45 &&
+          !line.endsWith('.') &&
+          i + 1 < lines.length &&
+          lines[i + 1].length > 45) {
+        cards.add((line, lines[i + 1]));
+      }
+    }
+    return cards;
+  }
+
+  Future<void> _aiSheet() async {
+    final chatCtrl = TextEditingController();
+    var output = '';
+    var busy = false;
+    var cards = <(String, String)>[];
+    final flipped = <int>{};
+    var hasKey = await _geminiKey() != null;
+    if (!mounted) return;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      shape: _sheetShape,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          Future<void> run(String action) async {
+            final contextText = _allText(maxChars: 12000);
+            if (contextText.trim().isEmpty) {
+              setLocal(() => output =
+                  'No extractable text found. This looks like a scanned '
+                  'PDF — run OCR first, then come back.');
+              return;
+            }
+            setLocal(() {
+              busy = true;
+              output = '';
+              cards = [];
+              flipped.clear();
+            });
+            final key = await _geminiKey();
+            String result;
+            if (key != null) {
+              final prompt = switch (action) {
+                'summary' =>
+                  'Summarise this document in simple English with bullet '
+                      'key points for a student:\n\n$contextText',
+                'mcq' =>
+                  'Make 8 multiple choice questions (4 options, mark the '
+                      'correct answer) from this document:\n\n$contextText',
+                'flashcards' =>
+                  'Make 10 flashcards from this document. Format each as '
+                      '"Q: ...\nA: ..." separated by a blank line:\n\n'
+                      '$contextText',
+                _ =>
+                  'Answer using only this document. If the answer is not '
+                      'in it, say so.\n\nDocument:\n$contextText\n\n'
+                      'Question: ${chatCtrl.text.trim()}',
+              };
+              result = await _gemini(key, prompt) ??
+                  'Gemini did not respond. Check internet / API key, or '
+                      'remove the key to use offline study tools.';
+              if (action == 'flashcards') {
+                cards = _parseFlashcards(result);
+                if (cards.isEmpty) cards = _offlineFlashcards(contextText);
+              }
+            } else {
+              // Fully offline fallbacks.
+              switch (action) {
+                case 'summary':
+                  result = _offlineSummary(contextText);
+                  break;
+                case 'mcq':
+                  result = _offlineMcqs(contextText);
+                  break;
+                case 'flashcards':
+                  cards = _offlineFlashcards(contextText);
+                  result = cards.isEmpty
+                      ? 'No definitions or headings found for flashcards. '
+                          'Add a Gemini key for AI flashcards.'
+                      : 'Tap a card to flip it.';
+                  break;
+                default:
+                  result = _offlineAnswer(chatCtrl.text.trim(), contextText);
+              }
+            }
+            if (ctx.mounted) {
+              setLocal(() {
+                busy = false;
+                output = result;
+              });
+            }
+            if (mounted) {
+              showActionFeedback(context, FeedbackKind.success,
+                  message: 'AI ready', big: false);
+            }
+          }
+
+          return _sheet(
+            ctx,
+            'AI study help',
+            SizedBox(
+              height: MediaQuery.of(ctx).size.height * 0.68,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Icon(hasKey ? Icons.cloud_done : Icons.cloud_off,
+                          size: 18,
+                          color: hasKey
+                              ? const Color(0xFF00B4A2)
+                              : kMuted),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          hasKey
+                              ? 'Gemini connected (gemini-2.0-flash)'
+                              : 'Offline mode — summary, MCQ and flashcards '
+                                  'work without internet',
+                          style: const TextStyle(color: kMuted),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () async {
+                          final saved = await _geminiKeyDialog();
+                          hasKey = saved;
+                          setLocal(() {});
+                        },
+                        child: Text(hasKey ? 'Change key' : 'Add Gemini key'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(spacing: 8, runSpacing: 8, children: [
+                    FilledButton.icon(
+                      onPressed: busy ? null : () => run('summary'),
+                      icon: const Icon(Icons.summarize),
+                      label: const Text('Summary'),
+                    ),
+                    FilledButton.icon(
+                      onPressed: busy ? null : () => run('mcq'),
+                      icon: const Icon(Icons.quiz),
+                      label: const Text('MCQ'),
+                    ),
+                    FilledButton.icon(
+                      onPressed: busy ? null : () => run('flashcards'),
+                      icon: const Icon(Icons.style),
+                      label: const Text('Flashcards'),
+                    ),
+                  ]),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: chatCtrl,
+                          decoration: const InputDecoration(
+                            hintText: 'Ask about this PDF…',
+                            prefixIcon: Icon(Icons.chat_bubble_outline),
+                          ),
+                          onSubmitted: (_) {
+                            if (!busy) run('chat');
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        style: FilledButton.styleFrom(
+                            minimumSize: const Size(64, 52)),
+                        onPressed: busy ? null : () => run('chat'),
+                        child: const Icon(Icons.send),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  if (busy) const LinearProgressIndicator(),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (output.isNotEmpty)
+                            SelectableText(output,
+                                style: const TextStyle(height: 1.5)),
+                          for (var i = 0; i < cards.length; i++)
+                            Card(
+                              color: flipped.contains(i)
+                                  ? const Color(0xFFE6FBF3)
+                                  : const Color(0xFFF1EAFE),
+                              child: ListTile(
+                                leading: Icon(
+                                    flipped.contains(i)
+                                        ? Icons.lightbulb
+                                        : Icons.help_outline,
+                                    color: kPrimary),
+                                title: Text(flipped.contains(i)
+                                    ? cards[i].$2
+                                    : cards[i].$1),
+                                subtitle: Text(flipped.contains(i)
+                                    ? 'Answer — tap to flip back'
+                                    : 'Tap to see answer'),
+                                onTap: () => setLocal(() {
+                                  flipped.contains(i)
+                                      ? flipped.remove(i)
+                                      : flipped.add(i);
+                                }),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  List<(String, String)> _parseFlashcards(String text) {
+    final cards = <(String, String)>[];
+    final re = RegExp(r'Q:\s*(.+?)\nA:\s*(.+?)(?=\n\s*\n|\nQ:|$)',
+        dotAll: true);
+    for (final m in re.allMatches(text)) {
+      cards.add((m.group(1)!.trim(), m.group(2)!.trim()));
+    }
+    return cards;
+  }
+
+  /// Offline "chat": return the sentences most relevant to the question.
+  String _offlineAnswer(String question, String text) {
+    if (question.isEmpty) return 'Type a question first.';
+    final qWords = question
+        .toLowerCase()
+        .split(RegExp(r'[^a-z]+'))
+        .where((w) => w.length >= 4 && !_stopWords.contains(w))
+        .toSet();
+    final scored = <(double, String)>[];
+    for (final s in _sentences(text)) {
+      final lower = s.toLowerCase();
+      var score = 0.0;
+      for (final w in qWords) {
+        if (lower.contains(w)) score++;
+      }
+      if (score > 0) scored.add((score, s));
+    }
+    if (scored.isEmpty) {
+      return 'Offline mode could not find this in the document. '
+          'Add a Gemini key for full AI chat, or try Summary.';
+    }
+    scored.sort((a, b) => b.$1.compareTo(a.$1));
+    return 'From the document (offline):\n\n'
+        '${scored.take(4).map((s) => '• ${s.$2}').join('\n\n')}';
+  }
+
+  Future<bool> _geminiKeyDialog() async {
+    final ctrl = TextEditingController(text: await _geminiKey() ?? '');
+    if (!mounted) return false;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        title: const Text('Gemini API key'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Optional. With a key, AI chat, summary, MCQ, flashcards and '
+              'translation use Gemini. Without it, offline study tools are '
+              'used. The key is stored only on this phone.',
+              style: TextStyle(height: 1.45, color: kMuted),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              obscureText: true,
+              decoration: const InputDecoration(
+                  hintText: 'Paste Gemini API key',
+                  prefixIcon: Icon(Icons.key)),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              final p = await SharedPreferences.getInstance();
+              await p.remove('gemini_key');
+              if (ctx.mounted) Navigator.pop(ctx, false);
+            },
+            child: const Text('Remove key'),
+          ),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size(90, 48)),
+            onPressed: () async {
+              final p = await SharedPreferences.getInstance();
+              await p.setString('gemini_key', ctrl.text.trim());
+              if (ctx.mounted) Navigator.pop(ctx, true);
+            },
+            child: const Text('Save key'),
+          ),
+        ],
+      ),
+    );
+    return saved ?? (await _geminiKey() != null);
+  }
+
+  // ----- building the edited PDF (annotations burned in) -----
+
+  PdfColor _pdfColor(int argb, {double alpha = 1}) {
+    final c = Color(argb);
+    return PdfColor(
+      (c.r * 255).round(),
+      (c.g * 255).round(),
+      (c.b * 255).round(),
+      (alpha * 255).round(),
+    );
+  }
+
+  /// Normalised full-page point -> point on the cropped output page.
+  Offset _toOut(_PageRef ref, Offset p) {
+    final cs = ref.croppedSize;
+    return Offset(
+      (p.dx - ref.cropL) / (1 - ref.cropL - ref.cropR) * cs.width,
+      (p.dy - ref.cropT) / (1 - ref.cropT - ref.cropB) * cs.height,
+    );
+  }
+
+  Uint8List _prepareOverlayBytes(_OverlayImage im) {
+    try {
+      var decoded = img.decodeImage(im.bytes);
+      if (decoded == null) return im.bytes;
+      if (im.cropL + im.cropT + im.cropR + im.cropB > 0.001) {
+        decoded = img.copyCrop(
+          decoded,
+          x: (im.cropL * decoded.width).round(),
+          y: (im.cropT * decoded.height).round(),
+          width: ((1 - im.cropL - im.cropR) * decoded.width).round(),
+          height: ((1 - im.cropT - im.cropB) * decoded.height).round(),
+        );
+      }
+      if (im.rotation % 360 != 0) {
+        decoded = img.copyRotate(decoded, angle: im.rotation);
+      }
+      return Uint8List.fromList(img.encodeJpg(decoded, quality: 88));
+    } catch (_) {
+      return im.bytes;
+    }
+  }
+
+  Future<Uint8List> _buildEditedBytes() async {
+    final src = _doc;
+    final out = PdfDocument();
+    for (var i = 0; i < _pageCount; i++) {
+      final ref = _pages[i];
+      final cs = ref.croppedSize;
+      final section = out.sections!.add();
+      section.pageSettings.size = cs;
+      section.pageSettings.margins.all = 0;
+      final page = section.pages.add();
+      final g = page.graphics;
+
+      if (ref.orig != null && src != null) {
+        final srcPage = src.pages[ref.orig!];
+        g.drawPdfTemplate(
+          srcPage.createTemplate(),
+          Offset(-ref.cropL * ref.size.width,
+              -ref.cropT * ref.size.height),
+          ref.size,
+        );
+      } else if (ref.photo != null) {
+        // Gallery photo page, auto-fit (contain) on the page size.
+        g.drawRectangle(
+          brush: PdfSolidBrush(PdfColor(255, 255, 255)),
+          bounds: Rect.fromLTWH(0, 0, cs.width, cs.height),
+        );
+        final decoded = img.decodeImage(ref.photo!);
+        var w = cs.width, h = cs.height;
+        if (decoded != null && decoded.width > 0 && decoded.height > 0) {
+          final scale = math.min(
+              cs.width / decoded.width, cs.height / decoded.height);
+          w = decoded.width * scale;
+          h = decoded.height * scale;
+        }
+        g.drawImage(PdfBitmap(ref.photo!),
+            Rect.fromLTWH((cs.width - w) / 2, (cs.height - h) / 2, w, h));
+      }
+      // Blank pages need nothing drawn.
+
+      // Overlay photos on this page.
+      for (final im in _images.where((e) => e.page == i)) {
+        final topLeft = _toOut(ref, Offset(im.x, im.y));
+        final bottomRight =
+            _toOut(ref, Offset(im.x + im.w, im.y + im.h));
+        g.drawImage(
+          PdfBitmap(_prepareOverlayBytes(im)),
+          Rect.fromLTWH(topLeft.dx, topLeft.dy,
+              bottomRight.dx - topLeft.dx, bottomRight.dy - topLeft.dy),
+        );
+      }
+
+      // Drawn annotations, scaled to the output page.
+      for (final s in _strokes.where((e) => e.page == i)) {
+        _burnStroke(g, ref, s);
+      }
+
+      // Sticky notes become a small yellow box with the text.
+      for (final n in _notes.where((e) => e.page == i)) {
+        final at = _toOut(ref, Offset(n.x, n.y));
+        final boxW = math.min(180.0, cs.width - at.dx - 6);
+        if (boxW < 60) continue;
+        g.drawRectangle(
+          brush: PdfSolidBrush(PdfColor(255, 241, 168)),
+          pen: PdfPen(PdfColor(214, 178, 0), width: 0.8),
+          bounds: Rect.fromLTWH(at.dx, at.dy, boxW, 54),
+        );
+        g.drawString(
+          n.text,
+          PdfStandardFont(PdfFontFamily.helvetica, 9),
+          brush: PdfSolidBrush(PdfColor(80, 64, 0)),
+          bounds: Rect.fromLTWH(at.dx + 5, at.dy + 4, boxW - 10, 46),
+        );
+      }
+
+      page.rotation = switch (ref.rotation % 360) {
+        90 => PdfPageRotateAngle.rotateAngle90,
+        180 => PdfPageRotateAngle.rotateAngle180,
+        270 => PdfPageRotateAngle.rotateAngle270,
+        _ => PdfPageRotateAngle.rotateAngle0,
+      };
+    }
+
+    if (AppSettings.watermarkOn.value) await addWatermark(out);
+    final bytes = Uint8List.fromList(await out.save());
+    out.dispose();
+    return bytes;
+  }
+
+  void _burnStroke(PdfGraphics g, _PageRef ref, _Stroke s) {
+    if (s.pts.length < 2) return;
+    final cs = ref.croppedSize;
+    final pts = s.pts.map((p) => _toOut(ref, p)).toList();
+    final widthPt = math.max(0.6, s.width * cs.width);
+    final translucent =
+        s.tool == _Tool.highlighter || s.tool == _Tool.highlight;
+    if (translucent) g.setTransparency(0.38);
+    try {
+      switch (s.tool) {
+        case _Tool.pen:
+        case _Tool.highlighter:
+          final pen = PdfPen(_pdfColor(s.color), width: widthPt);
+          for (var i = 1; i < pts.length; i++) {
+            g.drawLine(pen, pts[i - 1], pts[i]);
+          }
+          break;
+        case _Tool.line:
+        case _Tool.underline:
+        case _Tool.strikethrough:
+          g.drawLine(
+              PdfPen(_pdfColor(s.color), width: widthPt), pts[0], pts[1]);
+          break;
+        case _Tool.arrow:
+          final pen = PdfPen(_pdfColor(s.color), width: widthPt);
+          g.drawLine(pen, pts[0], pts[1]);
+          final angle = math.atan2(
+              pts[1].dy - pts[0].dy, pts[1].dx - pts[0].dx);
+          const head = 12.0;
+          for (final spread in [2.65, -2.65]) {
+            g.drawLine(
+              pen,
+              pts[1],
+              Offset(pts[1].dx + head * math.cos(angle + spread),
+                  pts[1].dy + head * math.sin(angle + spread)),
+            );
+          }
+          break;
+        case _Tool.rect:
+          g.drawRectangle(
+            pen: PdfPen(_pdfColor(s.color), width: widthPt),
+            bounds: Rect.fromPoints(pts[0], pts[1]),
+          );
+          break;
+        case _Tool.highlight:
+          g.drawRectangle(
+            brush: PdfSolidBrush(_pdfColor(s.color)),
+            bounds: Rect.fromPoints(pts[0], pts[1]),
+          );
+          break;
+        case _Tool.circle:
+          g.drawEllipse(
+            Rect.fromPoints(pts[0], pts[1]),
+            pen: PdfPen(_pdfColor(s.color), width: widthPt),
+          );
+          break;
+        case _Tool.none:
+        case _Tool.eraser:
+        case _Tool.sticky:
+          break;
+      }
+    } finally {
+      if (translucent) g.setTransparency(1);
+    }
+  }
+
+  // ----- save flows -----
+
+  Future<bool> _saveOriginal() async {
+    final path = _originalPath;
+    if (path == null || path.isEmpty) {
+      _toast(context, 'Original location is not writable — saving a copy');
+      return _saveCopy();
+    }
+    try {
+      final bytes = await _buildEditedBytes();
+      await File(path).writeAsBytes(bytes, flush: true);
+      // The edits are now part of the file: reload cleanly so overlays
+      // are not drawn twice, and drop the persisted annotation copy.
+      try {
+        final p = await SharedPreferences.getInstance();
+        await p.remove('reader_ann_$_fileKey');
+      } catch (_) {}
+      await _load(bytes, _name);
+      if (mounted) {
+        showActionFeedback(context, FeedbackKind.save,
+            message: 'Saved in original');
+      }
+      return true;
+    } catch (e) {
+      if (mounted) {
+        _toast(context,
+            'Could not write the original file — please save a copy');
+        await showError(context, e);
+      }
+      return false;
+    }
+  }
+
+  Future<bool> _saveCopy() async {
+    try {
+      final bytes = await _buildEditedBytes();
+      final suggested = '${safeName(_baseName(_name))}-edited.pdf';
+      final loc = await getSaveLocation(
+        acceptedTypeGroups: const [
+          XTypeGroup(label: 'PDF', extensions: ['pdf'])
+        ],
+        suggestedName: suggested,
+      );
+      if (loc != null) {
+        await XFile.fromData(bytes, name: suggested).saveTo(loc.path);
+        if (mounted) {
+          setState(() => _edited = false);
+          showActionFeedback(context, FeedbackKind.save,
+              message: 'Copy saved');
+        }
+        return true;
+      }
+      // Picker cancelled: fall back to the app's normal save/share flow.
+      final dir = await getApplicationDocumentsDirectory();
+      final file = File('${dir.path}/$suggested');
+      await file.writeAsBytes(bytes, flush: true);
+      if (mounted) {
+        setState(() => _edited = false);
+        await saveFileFlow(context, file);
+      }
+      return true;
+    } catch (e) {
+      if (mounted) await showError(context, e);
+      return false;
+    }
+  }
+
+  Future<void> _saveDialog() async {
+    if (_bytes == null) return;
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      shape: _sheetShape,
+      builder: (ctx) => _sheet(
+        ctx,
+        'Save changes',
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            FilledButton.icon(
+              onPressed: () => Navigator.pop(ctx, 'original'),
+              icon: const Icon(Icons.save),
+              label: Text(_originalPath == null
+                  ? 'Save in Original (will save a copy)'
+                  : 'Save in Original file'),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.pop(ctx, 'copy'),
+              icon: const Icon(Icons.file_copy_outlined),
+              label: const Text('Save as Copy…'),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Drawings, notes, photos, inserted pages, rotation and crop '
+              'are burned into the saved PDF.',
+              style: TextStyle(color: kMuted, height: 1.4),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (choice == 'original') {
+      await _saveOriginal();
+    } else if (choice == 'copy') {
+      await _saveCopy();
+    }
+  }
+
+  Future<void> _handleBack() async {
+    if (!_edited) {
+      Navigator.pop(context);
+      return;
+    }
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        title: const Text('Unsaved changes'),
+        content: const Text(
+            'You edited this PDF. Save before leaving?'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, 'cancel'),
+              child: const Text('Cancel')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, 'discard'),
+              child: const Text('Discard',
+                  style: TextStyle(color: Color(0xFFE63946)))),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, 'copy'),
+              child: const Text('Save Copy')),
+          FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size(120, 48)),
+            onPressed: () => Navigator.pop(ctx, 'original'),
+            child: const Text('Save Original'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || choice == null || choice == 'cancel') return;
+    if (choice == 'discard') {
+      Navigator.pop(context);
+    } else if (choice == 'copy') {
+      if (await _saveCopy() && mounted) Navigator.pop(context);
+    } else if (choice == 'original') {
+      if (await _saveOriginal() && mounted) Navigator.pop(context);
+    }
+  }
+
+  // ----- scaffold -----
+
+  @override
+  Widget build(BuildContext context) {
+    final hasDoc = _bytes != null && _pageCount > 0;
+    return PopScope(
+      canPop: !_edited,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _handleBack();
+      },
+      child: Scaffold(
+        drawer: hasDoc ? _drawer() : null,
+        appBar: AppBar(
+          title: Text(_name, maxLines: 1, overflow: TextOverflow.ellipsis),
+          actions: [
+            if (hasDoc) ...[
+              IconButton(
+                tooltip: 'Add photo on this page',
+                icon: const Icon(Icons.add_photo_alternate_outlined),
+                onPressed: _addImageToPage,
+              ),
+              IconButton(
+                tooltip: 'Rotate page 90°',
+                icon: const Icon(Icons.rotate_right),
+                onPressed: _rotateCurrentPage,
+              ),
+              IconButton(
+                tooltip: 'Crop page',
+                icon: const Icon(Icons.crop),
+                onPressed: _cropPageDialog,
+              ),
+              IconButton(
+                tooltip: 'Search in PDF',
+                icon: const Icon(Icons.search),
+                onPressed: _searchSheet,
+              ),
+              IconButton(
+                tooltip: 'AI study help',
+                icon: const Icon(Icons.auto_awesome),
+                onPressed: _aiSheet,
+              ),
+              PopupMenuButton<String>(
+                tooltip: 'More',
+                onSelected: (v) {
+                  switch (v) {
+                    case 'open':
+                      _pickPdf();
+                      break;
+                    case 'save':
+                      _saveDialog();
+                      break;
+                    case 'share':
+                      _share();
+                      break;
+                    case 'print':
+                      _print();
+                      break;
+                    case 'info':
+                      _fileInfo();
+                      break;
+                    case 'settings':
+                      _settingsSheet();
+                      break;
+                  }
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(
+                      value: 'open',
+                      child: ListTile(
+                          leading: Icon(Icons.folder_open),
+                          title: Text('Open another PDF'))),
+                  PopupMenuItem(
+                      value: 'save',
+                      child: ListTile(
+                          leading: Icon(Icons.save),
+                          title: Text('Save…'))),
+                  PopupMenuItem(
+                      value: 'share',
+                      child: ListTile(
+                          leading: Icon(Icons.share),
+                          title: Text('Share'))),
+                  PopupMenuItem(
+                      value: 'print',
+                      child: ListTile(
+                          leading: Icon(Icons.print),
+                          title: Text('Print'))),
+                  PopupMenuItem(
+                      value: 'info',
+                      child: ListTile(
+                          leading: Icon(Icons.info_outline),
+                          title: Text('File information'))),
+                  PopupMenuItem(
+                      value: 'settings',
+                      child: ListTile(
+                          leading: Icon(Icons.tune),
+                          title: Text('Reader settings'))),
+                ],
+              ),
+            ],
+          ],
+          bottom: hasDoc
+              ? PreferredSize(
+                  preferredSize: const Size.fromHeight(4),
+                  child: LinearProgressIndicator(
+                    value: _progress,
+                    minHeight: 4,
+                    backgroundColor: const Color(0xFFE8DFF5),
+                    color: kPrimary,
+                  ),
+                )
+              : null,
+        ),
+        body: PastelBackground(
+          child: Stack(
+            children: [
+              Positioned.fill(child: _body()),
+              if (_brightness < 0.999)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: Container(
+                      color: Colors.black
+                          .withValues(alpha: (1 - _brightness) * 0.75),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        bottomNavigationBar: hasDoc
+            ? SafeArea(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_layout == _LayoutMode.autoScroll)
+                      Container(
+                        margin: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                        child: Row(
+                          children: [
+                            IconButton(
+                              tooltip:
+                                  _autoPlaying ? 'Pause' : 'Auto-scroll',
+                              icon: Icon(_autoPlaying
+                                  ? Icons.pause_circle
+                                  : Icons.play_circle),
+                              onPressed: () => _autoPlaying
+                                  ? _stopAutoScroll()
+                                  : _startAutoScroll(),
+                            ),
+                            const Text('Speed'),
+                            Expanded(
+                              child: Slider(
+                                value: _autoSpeed,
+                                min: 10,
+                                max: 160,
+                                divisions: 30,
+                                onChanged: (v) =>
+                                    setState(() => _autoSpeed = v),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    if (_selectedImage != null) _selectedImageBar(),
+                    if (_tool != _Tool.none) _annotationBar(),
+                    Container(
+                      margin: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 4, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(22),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.10),
+                            blurRadius: 12,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          IconButton(
+                            tooltip: 'Previous page',
+                            icon: const Icon(Icons.chevron_left),
+                            onPressed: _current > 0
+                                ? () => _jumpTo(_current - 1)
+                                : null,
+                          ),
+                          TextButton(
+                            onPressed: _pageJumpDialog,
+                            child: Text(
+                              '${_current + 1} / $_pageCount · '
+                              '${(_progress * 100).round()}%',
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w800, color: kInk),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Next page',
+                            icon: const Icon(Icons.chevron_right),
+                            onPressed: _current < _pageCount - 1
+                                ? () => _jumpTo(_current + 1)
+                                : null,
+                          ),
+                          IconButton(
+                            tooltip: 'Annotate',
+                            icon: Icon(Icons.draw,
+                                color: _tool != _Tool.none
+                                    ? kPrimary
+                                    : null),
+                            onPressed: () => setState(() {
+                              _tool = _tool == _Tool.none
+                                  ? _Tool.pen
+                                  : _Tool.none;
+                              _selectedImage = null;
+                            }),
+                          ),
+                          IconButton(
+                            tooltip: 'Bookmark this page',
+                            icon: Icon(
+                              _bookmarks.any((b) => b.page == _current)
+                                  ? Icons.bookmark
+                                  : Icons.bookmark_border,
+                              color: const Color(0xFFFFB703),
+                            ),
+                            onPressed: _addBookmark,
+                          ),
+                          IconButton(
+                            tooltip: _ttsPlaying
+                                ? 'Stop reading'
+                                : 'Read aloud',
+                            icon: Icon(_ttsPlaying
+                                ? Icons.stop_circle
+                                : Icons.volume_up),
+                            onPressed: () async {
+                              if (_ttsPlaying) {
+                                _ttsStop = true;
+                                await _tts.stop();
+                                if (mounted) {
+                                  setState(() => _ttsPlaying = false);
+                                }
+                              } else {
+                                _ttsSheet();
+                              }
+                            },
+                          ),
+                          IconButton(
+                            tooltip: 'View and layout',
+                            icon: const Icon(Icons.tune),
+                            onPressed: _settingsSheet,
+                          ),
+                          IconButton(
+                            tooltip: 'Save',
+                            icon: Badge(
+                              isLabelVisible: _edited,
+                              smallSize: 8,
+                              child: const Icon(Icons.save_outlined),
+                            ),
+                            onPressed: _saveDialog,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            : null,
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Stroke painter (screen overlay; same shapes are burned in on save)
+// ---------------------------------------------------------------------------
+
+class _StrokePainter extends CustomPainter {
+  final List<_Stroke> strokes;
+  final _Stroke? live;
+  const _StrokePainter({required this.strokes, this.live});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final s in strokes) {
+      _draw(canvas, size, s);
+    }
+    if (live != null) _draw(canvas, size, live!);
+  }
+
+  void _draw(Canvas canvas, Size size, _Stroke s) {
+    if (s.pts.length < 2) return;
+    final pts = s.pts
+        .map((p) => Offset(p.dx * size.width, p.dy * size.height))
+        .toList();
+    final color = Color(s.color);
+    final paint = Paint()
+      ..color = (s.tool == _Tool.highlighter || s.tool == _Tool.highlight)
+          ? color.withValues(alpha: 0.38)
+          : color
+      ..strokeWidth = math.max(1.2, s.width * size.width)
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..style = PaintingStyle.stroke;
+
+    switch (s.tool) {
+      case _Tool.pen:
+      case _Tool.highlighter:
+        final path = Path()..moveTo(pts.first.dx, pts.first.dy);
+        for (final p in pts.skip(1)) {
+          path.lineTo(p.dx, p.dy);
+        }
+        canvas.drawPath(path, paint);
+        break;
+      case _Tool.line:
+      case _Tool.underline:
+      case _Tool.strikethrough:
+        canvas.drawLine(pts[0], pts[1], paint);
+        break;
+      case _Tool.arrow:
+        canvas.drawLine(pts[0], pts[1], paint);
+        final angle = math.atan2(pts[1].dy - pts[0].dy, pts[1].dx - pts[0].dx);
+        const head = 14.0;
+        for (final spread in [2.65, -2.65]) {
+          canvas.drawLine(
+            pts[1],
+            Offset(pts[1].dx + head * math.cos(angle + spread),
+                pts[1].dy + head * math.sin(angle + spread)),
+            paint,
+          );
+        }
+        break;
+      case _Tool.rect:
+        canvas.drawRect(Rect.fromPoints(pts[0], pts[1]), paint);
+        break;
+      case _Tool.highlight:
+        canvas.drawRect(Rect.fromPoints(pts[0], pts[1]),
+            paint..style = PaintingStyle.fill);
+        break;
+      case _Tool.circle:
+        canvas.drawOval(Rect.fromPoints(pts[0], pts[1]), paint);
+        break;
+      case _Tool.none:
+      case _Tool.eraser:
+      case _Tool.sticky:
+        break;
+    }
+  }
+
+  @override
+  bool shouldRepaint(_StrokePainter old) => true;
+}
+
+// ---------------------------------------------------------------------------
+// Built-in offline English -> Hindi dictionary (common study words).
+// Value: (Hindi meaning, simple English definition).
+// ---------------------------------------------------------------------------
+
+const Map<String, (String, String)> _dictionary = {
+  'ability': ('योग्यता', 'the power or skill to do something'),
+  'about': ('के बारे में', 'on the subject of; approximately'),
+  'above': ('ऊपर', 'higher than something'),
+  'accept': ('स्वीकार करना', 'to agree to take or receive'),
+  'according': ('के अनुसार', 'as stated by someone or something'),
+  'account': ('खाता / विवरण', 'a record of money; a description'),
+  'achieve': ('प्राप्त करना', 'to succeed in doing something'),
+  'across': ('आर-पार', 'from one side to the other'),
+  'action': ('कार्रवाई', 'something that is done'),
+  'activity': ('गतिविधि', 'something a person does'),
+  'actually': ('वास्तव में', 'in fact; really'),
+  'add': ('जोड़ना', 'to put together; to increase'),
+  'address': ('पता', 'where someone lives; to speak to'),
+  'administration': ('प्रशासन', 'management of an organisation'),
+  'admit': ('मानना', 'to agree that something is true'),
+  'advance': ('आगे बढ़ना', 'to move forward; progress'),
+  'advantage': ('लाभ', 'a good or useful quality'),
+  'affect': ('प्रभाव डालना', 'to influence or change'),
+  'afraid': ('डरा हुआ', 'feeling fear'),
+  'again': ('फिर से', 'once more'),
+  'against': ('के विरुद्ध', 'in opposition to'),
+  'age': ('उम्र', 'how old someone or something is'),
+  'agent': ('प्रतिनिधि', 'a person who acts for another'),
+  'agree': ('सहमत होना', 'to have the same opinion'),
+  'agreement': ('समझौता', 'an arrangement between people'),
+  'agriculture': ('कृषि', 'farming'),
+  'allow': ('अनुमति देना', 'to permit'),
+  'almost': ('लगभग', 'very nearly'),
+  'alone': ('अकेला', 'without other people'),
+  'along': ('के साथ-साथ', 'moving beside or with'),
+  'already': ('पहले से', 'before now'),
+  'also': ('भी', 'in addition'),
+  'although': ('हालाँकि', 'in spite of the fact that'),
+  'always': ('हमेशा', 'at all times'),
+  'among': ('के बीच', 'in the middle of a group'),
+  'amount': ('राशि / मात्रा', 'a quantity of something'),
+  'analysis': ('विश्लेषण', 'detailed examination of something'),
+  'ancient': ('प्राचीन', 'very old; from long ago'),
+  'angle': ('कोण', 'space between two lines meeting at a point'),
+  'animal': ('जानवर', 'a living creature that is not a plant'),
+  'answer': ('उत्तर', 'a reply to a question'),
+  'appear': ('दिखाई देना', 'to become visible'),
+  'apply': ('लागू करना / आवेदन करना', 'to put to use; to request formally'),
+  'approach': ('दृष्टिकोण / पहुँचना', 'a way of dealing with; to come near'),
+  'area': ('क्षेत्र', 'a region or surface space'),
+  'argument': ('तर्क', 'a reason given for or against'),
+  'army': ('सेना', 'military force of a country'),
+  'around': ('आस-पास', 'on all sides; approximately'),
+  'arrive': ('पहुँचना', 'to reach a place'),
+  'article': ('लेख / वस्तु', 'a piece of writing; an object'),
+  'artist': ('कलाकार', 'a person who makes art'),
+  'ask': ('पूछना', 'to put a question'),
+  'atom': ('परमाणु', 'the smallest unit of an element'),
+  'attempt': ('प्रयास', 'an effort to do something'),
+  'attention': ('ध्यान', 'careful watching or listening'),
+  'author': ('लेखक', 'a writer of a book'),
+  'available': ('उपलब्ध', 'able to be used or obtained'),
+  'average': ('औसत', 'typical; mean value'),
+  'avoid': ('बचना', 'to keep away from'),
+  'aware': ('जानकार', 'knowing about something'),
+  'balance': ('संतुलन', 'equal weight on both sides'),
+  'basic': ('मूलभूत', 'forming the base; simple'),
+  'basis': ('आधार', 'the foundation of something'),
+  'battle': ('लड़ाई', 'a fight between armies'),
+  'beautiful': ('सुंदर', 'pleasing to look at'),
+  'because': ('क्योंकि', 'for the reason that'),
+  'become': ('बनना', 'to start to be'),
+  'before': ('पहले', 'earlier than'),
+  'begin': ('शुरू करना', 'to start'),
+  'behaviour': ('व्यवहार', 'the way someone acts'),
+  'believe': ('विश्वास करना', 'to think something is true'),
+  'belong': ('संबंधित होना', 'to be the property or part of'),
+  'below': ('नीचे', 'lower than'),
+  'benefit': ('फ़ायदा', 'an advantage or profit'),
+  'besides': ('के अलावा', 'in addition to'),
+  'between': ('के बीच', 'in the space separating two things'),
+  'beyond': ('से परे', 'further than'),
+  'biology': ('जीव विज्ञान', 'the study of living things'),
+  'border': ('सीमा', 'the edge or boundary'),
+  'borrow': ('उधार लेना', 'to take and return later'),
+  'bottom': ('तल / नीचे', 'the lowest part'),
+  'branch': ('शाखा', 'part of a tree; a division'),
+  'brave': ('बहादुर', 'not afraid'),
+  'bridge': ('पुल', 'structure over a river or road'),
+  'bright': ('चमकदार', 'giving much light; intelligent'),
+  'bring': ('लाना', 'to carry to a place'),
+  'broad': ('चौड़ा', 'wide'),
+  'brother': ('भाई', 'a male sibling'),
+  'build': ('बनाना', 'to construct'),
+  'business': ('व्यवसाय', 'trade or commerce'),
+  'calculate': ('गणना करना', 'to work out a number'),
+  'capital': ('राजधानी / पूँजी', 'main city; money for business'),
+  'careful': ('सावधान', 'taking care to avoid mistakes'),
+  'carry': ('ले जाना', 'to hold and move something'),
+  'cause': ('कारण', 'reason something happens'),
+  'cell': ('कोशिका', 'smallest unit of living things'),
+  'century': ('शताब्दी', 'a period of 100 years'),
+  'certain': ('निश्चित', 'sure; particular'),
+  'challenge': ('चुनौती', 'a difficult task or problem'),
+  'chance': ('मौका', 'an opportunity; possibility'),
+  'change': ('बदलाव', 'to become different'),
+  'chapter': ('अध्याय', 'a section of a book'),
+  'character': ('चरित्र / पात्र', 'personality; a person in a story'),
+  'charge': ('शुल्क / आरोप', 'a price; an accusation'),
+  'chemical': ('रसायन', 'a substance used in chemistry'),
+  'chemistry': ('रसायन विज्ञान', 'study of substances and reactions'),
+  'choice': ('पसंद / चुनाव', 'an act of choosing'),
+  'choose': ('चुनना', 'to pick from options'),
+  'circle': ('वृत्त', 'a round shape'),
+  'citizen': ('नागरिक', 'a member of a country'),
+  'civilization': ('सभ्यता', 'an advanced society and culture'),
+  'claim': ('दावा', 'to say something is true or yours'),
+  'class': ('कक्षा / वर्ग', 'a group of students; a category'),
+  'clear': ('स्पष्ट', 'easy to see or understand'),
+  'climate': ('जलवायु', 'weather pattern of a region'),
+  'close': ('बंद करना / निकट', 'to shut; near'),
+  'collect': ('इकट्ठा करना', 'to gather together'),
+  'college': ('महाविद्यालय', 'an institution for higher study'),
+  'colour': ('रंग', 'red, blue, green etc.'),
+  'combine': ('मिलाना', 'to join together'),
+  'common': ('सामान्य', 'usual; shared by many'),
+  'community': ('समुदाय', 'people living in one area'),
+  'company': ('कंपनी / साथ', 'a business; being with others'),
+  'compare': ('तुलना करना', 'to examine similarities and differences'),
+  'complete': ('पूर्ण', 'whole; finished'),
+  'complex': ('जटिल', 'made of many parts; complicated'),
+  'compose': ('रचना करना', 'to write or create'),
+  'compound': ('यौगिक', 'a substance made of elements'),
+  'computer': ('कंप्यूटर', 'an electronic machine for data'),
+  'concentration': ('एकाग्रता / सांद्रता', 'focused attention; amount in a solution'),
+  'concept': ('अवधारणा', 'an idea'),
+  'conclude': ('निष्कर्ष निकालना', 'to finish; to decide after thought'),
+  'condition': ('स्थिति / शर्त', 'state of something; a requirement'),
+  'conduct': ('संचालन करना', 'to organise and carry out'),
+  'conference': ('सम्मेलन', 'a formal meeting'),
+  'conflict': ('संघर्ष', 'a serious disagreement or fight'),
+  'connect': ('जोड़ना', 'to join together'),
+  'conscious': ('चेतन / जागरूक', 'awake and aware'),
+  'consider': ('विचार करना', 'to think carefully about'),
+  'consist': ('से मिलकर बनना', 'to be made up of'),
+  'constant': ('स्थिर / निरंतर', 'not changing; continuous'),
+  'constitution': ('संविधान', 'the basic laws of a country'),
+  'construct': ('निर्माण करना', 'to build'),
+  'contain': ('शामिल होना', 'to have inside'),
+  'continue': ('जारी रखना', 'to keep doing'),
+  'control': ('नियंत्रण', 'power to direct or manage'),
+  'convert': ('बदलना', 'to change form'),
+  'correct': ('सही', 'free from error'),
+  'cost': ('लागत', 'price of something'),
+  'council': ('परिषद', 'a group that manages or advises'),
+  'country': ('देश', 'a nation and its land'),
+  'course': ('पाठ्यक्रम / मार्ग', 'a set of lessons; a path'),
+  'create': ('बनाना / सृजन करना', 'to make something new'),
+  'culture': ('संस्कृति', 'customs and arts of a society'),
+  'current': ('वर्तमान / धारा', 'present time; flow of water or electricity'),
+  'curve': ('वक्र', 'a bent line'),
+  'custom': ('रीति-रिवाज', 'a traditional practice'),
+  'damage': ('नुकसान', 'harm to something'),
+  'danger': ('खतरा', 'possibility of harm'),
+  'data': ('आँकड़े', 'facts and information'),
+  'decide': ('निर्णय लेना', 'to make a choice'),
+  'decision': ('निर्णय', 'a choice made'),
+  'declare': ('घोषणा करना', 'to announce officially'),
+  'decrease': ('घटना / कमी', 'to become smaller'),
+  'define': ('परिभाषित करना', 'to explain the meaning'),
+  'definition': ('परिभाषा', 'statement of meaning'),
+  'degree': ('डिग्री / मात्रा', 'unit of angle or temperature; a level'),
+  'demand': ('माँग', 'a strong request; need for goods'),
+  'democracy': ('लोकतंत्र', 'government by the people'),
+  'density': ('घनत्व', 'mass per unit volume'),
+  'depend': ('निर्भर होना', 'to rely on'),
+  'describe': ('वर्णन करना', 'to say what something is like'),
+  'desert': ('रेगिस्तान', 'a dry sandy region'),
+  'design': ('रूपरेखा / डिज़ाइन', 'a plan or drawing'),
+  'detail': ('विवरण', 'a small part or fact'),
+  'determine': ('निर्धारित करना', 'to find out exactly; to decide'),
+  'develop': ('विकसित करना', 'to grow or improve'),
+  'development': ('विकास', 'growth and progress'),
+  'device': ('उपकरण', 'a tool or machine'),
+  'diagram': ('आरेख', 'a drawing explaining something'),
+  'difference': ('अंतर', 'way things are not the same'),
+  'difficult': ('कठिन', 'hard to do or understand'),
+  'direction': ('दिशा', 'the way something points or moves'),
+  'discover': ('खोजना', 'to find something new'),
+  'discuss': ('चर्चा करना', 'to talk about in detail'),
+  'disease': ('बीमारी', 'an illness'),
+  'distance': ('दूरी', 'space between two points'),
+  'divide': ('बाँटना', 'to split into parts'),
+  'document': ('दस्तावेज़', 'a written record'),
+  'during': ('के दौरान', 'throughout a period'),
+  'earth': ('पृथ्वी', 'our planet; soil'),
+  'economy': ('अर्थव्यवस्था', 'system of money and trade'),
+  'education': ('शिक्षा', 'teaching and learning'),
+  'effect': ('प्रभाव', 'a result or change caused'),
+  'effort': ('प्रयास', 'energy used to do something'),
+  'either': ('या तो / कोई भी', 'one or the other'),
+  'election': ('चुनाव', 'choosing leaders by voting'),
+  'electric': ('विद्युत', 'powered by electricity'),
+  'element': ('तत्व', 'a basic substance; a part'),
+  'energy': ('ऊर्जा', 'power to do work'),
+  'engine': ('इंजन', 'machine that produces power'),
+  'environment': ('पर्यावरण', 'natural surroundings'),
+  'equal': ('बराबर', 'the same in amount or value'),
+  'equation': ('समीकरण', 'mathematical statement of equality'),
+  'especially': ('विशेष रूप से', 'particularly'),
+  'essential': ('आवश्यक', 'absolutely necessary'),
+  'establish': ('स्थापित करना', 'to set up firmly'),
+  'estimate': ('अनुमान', 'an approximate calculation'),
+  'event': ('घटना', 'something that happens'),
+  'evidence': ('प्रमाण', 'facts that prove something'),
+  'exact': ('सटीक', 'precise and correct'),
+  'example': ('उदाहरण', 'a thing that shows a rule'),
+  'except': ('के सिवाय', 'not including'),
+  'exchange': ('आदान-प्रदान', 'giving and receiving in return'),
+  'exercise': ('अभ्यास / व्यायाम', 'practice; physical activity'),
+  'exist': ('अस्तित्व होना', 'to be real or present'),
+  'expect': ('उम्मीद करना', 'to think something will happen'),
+  'experience': ('अनुभव', 'knowledge gained by doing'),
+  'experiment': ('प्रयोग', 'a scientific test'),
+  'explain': ('समझाना', 'to make clear'),
+  'express': ('व्यक्त करना', 'to show thoughts or feelings'),
+  'factor': ('कारक', 'something that influences a result'),
+  'factory': ('कारखाना', 'a building where goods are made'),
+  'fail': ('असफल होना', 'to not succeed'),
+  'famous': ('प्रसिद्ध', 'known by many people'),
+  'feature': ('विशेषता', 'an important part or quality'),
+  'figure': ('आकृति / अंक', 'a shape; a number'),
+  'final': ('अंतिम', 'last'),
+  'finance': ('वित्त', 'management of money'),
+  'force': ('बल', 'strength or power; push or pull'),
+  'foreign': ('विदेशी', 'from another country'),
+  'forest': ('जंगल', 'a large area of trees'),
+  'form': ('रूप / प्रपत्र', 'shape; a document to fill'),
+  'formula': ('सूत्र', 'a mathematical or chemical rule'),
+  'fraction': ('भिन्न', 'a part of a whole number'),
+  'freedom': ('स्वतंत्रता', 'being free'),
+  'frequency': ('आवृत्ति', 'how often something happens'),
+  'function': ('कार्य', 'purpose or job of something'),
+  'future': ('भविष्य', 'time yet to come'),
+  'general': ('सामान्य', 'common; not specific'),
+  'generate': ('उत्पन्न करना', 'to produce'),
+  'geometry': ('ज्यामिति', 'mathematics of shapes and space'),
+  'government': ('सरकार', 'people who rule a country'),
+  'gravity': ('गुरुत्वाकर्षण', 'force pulling objects to earth'),
+  'growth': ('वृद्धि', 'increase in size or number'),
+  'habit': ('आदत', 'something done regularly'),
+  'health': ('स्वास्थ्य', 'condition of the body'),
+  'history': ('इतिहास', 'study of past events'),
+  'however': ('हालाँकि / परंतु', 'but; nevertheless'),
+  'human': ('मानव', 'a person; relating to people'),
+  'identify': ('पहचानना', 'to recognise who or what'),
+  'imagine': ('कल्पना करना', 'to form a picture in mind'),
+  'important': ('महत्वपूर्ण', 'of great value or effect'),
+  'improve': ('सुधारना', 'to make better'),
+  'include': ('शामिल करना', 'to have as part of whole'),
+  'increase': ('वृद्धि', 'to become larger'),
+  'independent': ('स्वतंत्र', 'free from control of others'),
+  'indicate': ('संकेत देना', 'to point out or show'),
+  'industry': ('उद्योग', 'making goods in factories'),
+  'influence': ('प्रभाव', 'power to affect others'),
+  'information': ('जानकारी', 'facts and knowledge'),
+  'instead': ('के बजाय', 'in place of'),
+  'instrument': ('यंत्र', 'a tool for a purpose'),
+  'interest': ('रुचि / ब्याज', 'curiosity; money paid on a loan'),
+  'introduce': ('परिचय कराना', 'to present for first time'),
+  'invention': ('आविष्कार', 'something newly created'),
+  'knowledge': ('ज्ञान', 'information and understanding'),
+  'language': ('भाषा', 'words used to communicate'),
+  'law': ('कानून', 'a rule made by government'),
+  'level': ('स्तर', 'a position on a scale'),
+  'library': ('पुस्तकालय', 'a place with books to read'),
+  'liquid': ('द्रव', 'a substance that flows like water'),
+  'literature': ('साहित्य', 'books and written works'),
+  'machine': ('मशीन', 'a device that does work'),
+  'major': ('मुख्य / बड़ा', 'important or large'),
+  'manage': ('प्रबंधन करना', 'to control or organise'),
+  'material': ('सामग्री / पदार्थ', 'substance things are made of'),
+  'matter': ('पदार्थ / मामला', 'physical substance; a subject'),
+  'measure': ('मापना', 'to find size or amount'),
+  'method': ('विधि', 'a way of doing something'),
+  'mixture': ('मिश्रण', 'things mixed together'),
+  'modern': ('आधुनिक', 'of present time'),
+  'molecule': ('अणु', 'smallest unit of a compound'),
+  'motion': ('गति', 'movement'),
+  'movement': ('आंदोलन / गति', 'act of moving; a campaign'),
+  'natural': ('प्राकृतिक', 'from nature, not artificial'),
+  'necessary': ('आवश्यक', 'needed'),
+  'notice': ('सूचना / ध्यान देना', 'an announcement; to observe'),
+  'number': ('संख्या', 'a count or amount'),
+  'observe': ('निरीक्षण करना', 'to watch carefully'),
+  'obtain': ('प्राप्त करना', 'to get'),
+  'occur': ('घटित होना', 'to happen'),
+  'opinion': ('राय', 'a personal view'),
+  'opportunity': ('अवसर', 'a good chance'),
+  'organise': ('संगठित करना', 'to arrange in order'),
+  'origin': ('उत्पत्ति', 'the beginning or source'),
+  'particular': ('विशेष', 'specific; special'),
+  'pattern': ('प्रतिरूप', 'a repeated design or order'),
+  'percent': ('प्रतिशत', 'parts out of a hundred'),
+  'period': ('अवधि / काल', 'a length of time'),
+  'permanent': ('स्थायी', 'lasting forever'),
+  'permit': ('अनुमति', 'official permission'),
+  'physical': ('भौतिक / शारीरिक', 'relating to body or matter'),
+  'physics': ('भौतिक विज्ञान', 'study of matter and energy'),
+  'planet': ('ग्रह', 'a large body orbiting a star'),
+  'plant': ('पौधा / संयंत्र', 'living green organism; a factory'),
+  'policy': ('नीति', 'a plan of action by government'),
+  'political': ('राजनीतिक', 'relating to government and politics'),
+  'pollution': ('प्रदूषण', 'making air or water dirty'),
+  'population': ('जनसंख्या', 'number of people in a place'),
+  'position': ('स्थिति / पद', 'place; a job or rank'),
+  'possible': ('संभव', 'able to happen'),
+  'power': ('शक्ति', 'ability to do work or control'),
+  'practice': ('अभ्यास', 'doing repeatedly to improve'),
+  'prepare': ('तैयार करना', 'to make ready'),
+  'present': ('वर्तमान / प्रस्तुत करना', 'now; to show or give'),
+  'pressure': ('दबाव', 'force applied on a surface'),
+  'prevent': ('रोकना', 'to stop from happening'),
+  'primary': ('प्राथमिक', 'first or most important'),
+  'principle': ('सिद्धांत', 'a basic rule or law'),
+  'problem': ('समस्या', 'a difficulty to solve'),
+  'process': ('प्रक्रिया', 'series of steps to a result'),
+  'produce': ('उत्पादन करना', 'to make or create'),
+  'product': ('उत्पाद', 'something made to sell'),
+  'progress': ('प्रगति', 'forward movement or improvement'),
+  'property': ('संपत्ति / गुण', 'things owned; a quality'),
+  'protect': ('रक्षा करना', 'to keep safe'),
+  'prove': ('सिद्ध करना', 'to show something is true'),
+  'provide': ('प्रदान करना', 'to give or supply'),
+  'public': ('सार्वजनिक', 'for all people'),
+  'purpose': ('उद्देश्य', 'reason for doing something'),
+  'quality': ('गुणवत्ता', 'how good something is'),
+  'quantity': ('मात्रा', 'an amount'),
+  'question': ('प्रश्न', 'something asked'),
+  'quickly': ('जल्दी से', 'fast'),
+  'ratio': ('अनुपात', 'relation between two amounts'),
+  'reaction': ('प्रतिक्रिया / अभिक्रिया', 'response; chemical change'),
+  'reason': ('कारण', 'why something happens'),
+  'receive': ('प्राप्त करना', 'to get something given'),
+  'recent': ('हाल का', 'happening not long ago'),
+  'recognise': ('पहचानना', 'to know again'),
+  'record': ('अभिलेख', 'written information kept'),
+  'reduce': ('कम करना', 'to make smaller'),
+  'reference': ('संदर्भ', 'mention of a source'),
+  'region': ('क्षेत्र', 'an area of land'),
+  'regular': ('नियमित', 'happening at fixed times'),
+  'relation': ('संबंध', 'connection between things'),
+  'religion': ('धर्म', 'belief and worship'),
+  'remain': ('बचे रहना', 'to stay; to be left'),
+  'remember': ('याद रखना', 'to keep in mind'),
+  'remove': ('हटाना', 'to take away'),
+  'represent': ('प्रतिनिधित्व करना', 'to stand for'),
+  'require': ('आवश्यकता होना', 'to need'),
+  'research': ('शोध', 'careful study to find facts'),
+  'resource': ('संसाधन', 'a useful supply'),
+  'respect': ('सम्मान', 'admiration and polite regard'),
+  'responsible': ('जिम्मेदार', 'having duty for something'),
+  'result': ('परिणाम', 'outcome of something'),
+  'revolution': ('क्रांति', 'great change in society'),
+  'river': ('नदी', 'a large natural stream'),
+  'rule': ('नियम', 'an instruction to follow'),
+  'science': ('विज्ञान', 'study of the natural world'),
+  'scientist': ('वैज्ञानिक', 'a person who studies science'),
+  'section': ('भाग', 'a part of something'),
+  'select': ('चयन करना', 'to choose carefully'),
+  'sentence': ('वाक्य', 'a group of words expressing a thought'),
+  'separate': ('अलग', 'not together'),
+  'series': ('श्रृंखला', 'things in a row or order'),
+  'several': ('कई', 'more than two but not many'),
+  'shape': ('आकार', 'form of an object'),
+  'share': ('साझा करना', 'to give part to others'),
+  'similar': ('समान', 'almost the same'),
+  'simple': ('सरल', 'easy; not complex'),
+  'situation': ('परिस्थिति', 'conditions at a time'),
+  'society': ('समाज', 'people living together in a community'),
+  'soil': ('मिट्टी', 'top layer of earth for plants'),
+  'solution': ('समाधान / विलयन', 'answer to a problem; liquid mixture'),
+  'source': ('स्रोत', 'where something comes from'),
+  'space': ('अंतरिक्ष / स्थान', 'empty area; outer space'),
+  'special': ('विशेष', 'different from usual'),
+  'species': ('प्रजाति', 'a group of similar living things'),
+  'specific': ('विशिष्ट', 'clearly defined; particular'),
+  'speed': ('गति', 'how fast something moves'),
+  'square': ('वर्ग', 'shape with four equal sides'),
+  'standard': ('मानक', 'a level of quality'),
+  'statement': ('कथन', 'something said or written'),
+  'structure': ('संरचना', 'way parts are arranged'),
+  'student': ('विद्यार्थी', 'a person who studies'),
+  'subject': ('विषय', 'a topic of study'),
+  'substance': ('पदार्थ', 'a material with properties'),
+  'success': ('सफलता', 'achieving a goal'),
+  'suggest': ('सुझाव देना', 'to put forward an idea'),
+  'supply': ('आपूर्ति', 'amount available to use'),
+  'support': ('समर्थन', 'help or backing'),
+  'surface': ('सतह', 'outer side of something'),
+  'symbol': ('प्रतीक', 'a sign representing something'),
+  'system': ('प्रणाली', 'set of connected parts'),
+  'teacher': ('शिक्षक', 'a person who teaches'),
+  'technology': ('प्रौद्योगिकी', 'applied science and machines'),
+  'temperature': ('तापमान', 'how hot or cold something is'),
+  'theory': ('सिद्धांत', 'an explanation based on evidence'),
+  'therefore': ('इसलिए', 'for that reason'),
+  'through': ('के माध्यम से', 'from one end to the other'),
+  'together': ('एक साथ', 'with each other'),
+  'tradition': ('परंपरा', 'custom passed through generations'),
+  'triangle': ('त्रिभुज', 'shape with three sides'),
+  'understand': ('समझना', 'to know the meaning'),
+  'unit': ('इकाई', 'a single standard amount'),
+  'universe': ('ब्रह्मांड', 'all space and everything in it'),
+  'university': ('विश्वविद्यालय', 'institution for higher education'),
+  'useful': ('उपयोगी', 'helpful for a purpose'),
+  'value': ('मूल्य', 'worth of something'),
+  'various': ('विभिन्न', 'of many different kinds'),
+  'velocity': ('वेग', 'speed in a direction'),
+  'village': ('गाँव', 'a small community in countryside'),
+  'volume': ('आयतन', 'space occupied by something'),
+  'water': ('पानी', 'liquid essential for life'),
+  'weight': ('वजन', 'how heavy something is'),
+  'whether': ('चाहे / क्या', 'expressing a choice or doubt'),
+  'whole': ('पूरा', 'complete; entire'),
+  'within': ('के भीतर', 'inside'),
+  'without': ('के बिना', 'not having'),
+  'wonder': ('आश्चर्य', 'feeling of amazement'),
+  'writer': ('लेखक', 'a person who writes'),
+};

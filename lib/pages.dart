@@ -30,7 +30,7 @@ class PagesTool extends StatefulWidget {
 
 class _PagesToolState extends State<PagesTool> {
   Uint8List? bytes;
-  String fileName = 'PDF chunein';
+  String fileName = 'Pick a PDF';
   int total = 0;
   bool busy = false;
   final Map<int, Uint8List> thumbs = {};
@@ -64,7 +64,7 @@ class _PagesToolState extends State<PagesTool> {
       });
       if (mounted) {
         showActionFeedback(context, FeedbackKind.page,
-            message: '$count pages mil gaye');
+            message: '$count pages found');
       }
       var i = 0;
       await for (final page in Printing.raster(data, dpi: 55)) {
@@ -77,7 +77,7 @@ class _PagesToolState extends State<PagesTool> {
       if (mounted) {
         showActionFeedback(context, FeedbackKind.error);
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('PDF khul nahi paya: $e')));
+            .showSnackBar(SnackBar(content: Text('Could not open the PDF: $e')));
       }
     }
   }
@@ -108,7 +108,7 @@ class _PagesToolState extends State<PagesTool> {
     final keep = order.where((p) => !toDelete.contains(p)).toList();
     if (keep.isEmpty) {
       showActionFeedback(context, FeedbackKind.error,
-          message: 'Saare pages nahi hata sakte');
+          message: 'You cannot remove every page');
       return;
     }
     setState(() => busy = true);
@@ -169,11 +169,11 @@ class _PagesToolState extends State<PagesTool> {
 
   String get _hint => switch (widget.mode) {
         PagesMode.manage =>
-          'Drag karke order badlo. Kachre wale button se page hatao, ghumane wale se rotate karo.',
+          'Drag to reorder. Use the trash button to remove a page and the rotate button to rotate it.',
         PagesMode.deletePages =>
-          'Jo pages hatane hain unpar tap karo, phir Save dabao.',
+          'Tap the pages to remove, then tap Save.',
         PagesMode.rotate =>
-          'Page par tap karo — har tap par 90° ghoomega.',
+          'Tap a page — each tap rotates it by 90°.',
       };
 
   @override
@@ -208,7 +208,7 @@ class _PagesToolState extends State<PagesTool> {
             Expanded(
               child: total == 0
                   ? const Center(
-                      child: Text('Pehle PDF chuno',
+                      child: Text('Pick a PDF first',
                           style: TextStyle(color: kMuted)))
                   : widget.mode == PagesMode.manage
                       ? ReorderableListView.builder(
@@ -240,7 +240,7 @@ class _PagesToolState extends State<PagesTool> {
                                     )),
                                 subtitle: Text(
                                   deleted
-                                      ? 'Hat jayega'
+                                      ? 'Will be removed'
                                       : 'Nayi jagah: ${i + 1}${(rotations[page] ?? 0) > 0 ? ' · ${rotations[page]}° ghuma' : ''}',
                                   style: const TextStyle(color: kMuted),
                                 ),
@@ -341,7 +341,7 @@ class _PagesToolState extends State<PagesTool> {
                   PagesMode.deletePages => Icons.delete,
                   PagesMode.rotate => Icons.rotate_right,
                 }),
-                label: Text(busy ? 'Ban raha hai…' : 'Save karo'),
+                label: Text(busy ? 'Creating…' : 'Save'),
               ),
             ),
           ],
