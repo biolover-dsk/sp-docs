@@ -1,0 +1,90 @@
+import 'package:flutter/material.dart';
+
+/// Halka pastel theme — black & white nahi, soft cream + lavender + rang.
+const kBg = Color(0xFFFFF6EC);
+const kBgLavender = Color(0xFFF1EAFE);
+const kCard = Color(0xFFFFFFFF);
+const kPrimary = Color(0xFF066CFF);
+const kInk = Color(0xFF2D2440);
+const kMuted = Color(0xFF7A7390);
+
+final appTheme = ThemeData(
+  useMaterial3: true,
+  brightness: Brightness.light,
+  colorScheme: const ColorScheme.light(
+    primary: kPrimary,
+    secondary: Color(0xFF9B5DE5),
+    tertiary: Color(0xFF00B4A2),
+    surface: kCard,
+    onSurface: kInk,
+  ),
+  scaffoldBackgroundColor: kBg,
+  appBarTheme: const AppBarTheme(
+    backgroundColor: Colors.transparent,
+    foregroundColor: kInk,
+    elevation: 0,
+    titleTextStyle: TextStyle(
+      color: kInk,
+      fontSize: 21,
+      fontWeight: FontWeight.w800,
+    ),
+  ),
+  cardTheme: CardThemeData(
+    color: kCard,
+    elevation: 2,
+    shadowColor: const Color(0xFFE8DFF5),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+  ),
+  filledButtonTheme: FilledButtonThemeData(
+    style: FilledButton.styleFrom(
+      backgroundColor: kPrimary,
+      foregroundColor: Colors.white,
+      minimumSize: const Size.fromHeight(52),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+    ),
+  ),
+  outlinedButtonTheme: OutlinedButtonThemeData(
+    style: OutlinedButton.styleFrom(
+      foregroundColor: kPrimary,
+      backgroundColor: const Color(0xFFEAF2FF),
+      minimumSize: const Size.fromHeight(52),
+      side: const BorderSide(color: Color(0xFFBFD7FF)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+    ),
+  ),
+  inputDecorationTheme: InputDecorationTheme(
+    filled: true,
+    fillColor: const Color(0xFFF7F2FF),
+    border: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(14),
+      borderSide: BorderSide.none,
+    ),
+  ),
+  snackBarTheme: SnackBarThemeData(
+    backgroundColor: const Color(0xFF3B2F5E),
+    contentTextStyle: const TextStyle(color: Colors.white),
+    behavior: SnackBarBehavior.floating,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+  ),
+);
+
+/// Page ke peeche halka gradient (cream -> lavender -> mint).
+class PastelBackground extends StatelessWidget {
+  final Widget child;
+  const PastelBackground({super.key, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFFFFF6EC), Color(0xFFF1EAFE), Color(0xFFE6FBF3)],
+        ),
+      ),
+      child: child,
+    );
+  }
+}
