@@ -55,6 +55,7 @@ import 'feedback.dart';
 import 'office_reader.dart';
 import 'phone_save.dart';
 import 'reader/smooth_viewer.dart';
+import 'reader/thumbnails.dart';
 import 'resume.dart';
 import 'part6.dart' show Library, LibEntry;
 import 'settings.dart';
@@ -547,6 +548,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   // Render + text caches
   final Map<String, Future<Uint8List?>> _rasterCache = {};
+  // Drawer thumbnails: pdfrx 180px + 32MB RAM / 100MB disk cache,
+  // urgent+idle nearest-first queues (see reader/thumbnails.dart).
+  PdfThumbnailService? _thumbs;
   final Map<int, String> _textCache = {};
   // At most 2 native page renders at once: fast scrolling used to fire
   // many simultaneous high-DPI renders -> lag and OOM kills.
@@ -677,6 +681,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _liveTick.dispose();
     _rasterCache.clear();
     _textCache.clear();
+    _thumbs?.dispose();
     _autoTimer?.cancel();
     _ttsStop = true;
     _tts.stop();
@@ -781,6 +786,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
       doc.dispose();
       return;
     }
+    _thumbs?.dispose();
+    _thumbs = PdfThumbnailService(working,
+        sourceName: 'memory:thumbs-$name-${working.length}');
     setState(() {
       _bytes = working;
       _name = name;
@@ -3035,6 +3043,37 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   // ----- drawer: thumbnails / contents / bookmarks -----
 
+  /// One drawer thumbnail. Real PDF pages go through the pdfrx
+  /// thumbnail service; inserted blank/photo pages render directly.
+  Widget _thumbTile(int i) {
+    final ref = _pages[i];
+    Widget inner;
+    if (ref.photo != null) {
+      inner = ClipRRect(
+        borderRadius: BorderRadius.circular(6),
+        child: Image.memory(ref.photo!,
+            fit: BoxFit.contain, cacheWidth: 180),
+      );
+    } else if (ref.isBlank || _thumbs == null) {
+      inner = const ColoredBox(color: Colors.white);
+    } else {
+      inner = PdfThumbnail(
+        service: _thumbs!,
+        orig: ref.orig!,
+        pageNumber: i + 1,
+        cropL: ref.cropL,
+        cropT: ref.cropT,
+        cropR: ref.cropR,
+        cropB: ref.cropB,
+        fallback: (orig) => _raster(orig, 48),
+      );
+    }
+    return RotatedBox(
+      quarterTurns: (ref.rotation ~/ 90) % 4,
+      child: ColorFiltered(colorFilter: _colorFilter, child: inner),
+    );
+  }
+
   Widget _drawer() {
     return Drawer(
       backgroundColor: const Color(0xFFFFFBF4),
@@ -3062,18 +3101,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
               Expanded(
                 child: TabBarView(
                   children: [
-                    // Thumbnails
-                    GridView.builder(
-                      cacheExtent: 200,
-                      padding: const EdgeInsets.all(12),
-                      gridDelegate:
-                          const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 3,
-                        crossAxisSpacing: 10,
-                        mainAxisSpacing: 10,
-                        childAspectRatio: 0.68,
-                      ),
+                    // Thumbnails: pdfrx 180px, urgent+idle queues,
+                    // opens at the current page (highlighted).
+                    ThumbGrid(
                       itemCount: _pageCount,
+                      current: _current,
+                      onFocusChanged: (i) {
+                        if (i >= 0 && i < _pageCount) {
+                          _thumbs?.setFocus(_pages[i].orig ?? i);
+                        }
+                      },
+                      onClose: () => _thumbs?.clearIdle(),
                       itemBuilder: (ctx, i) => GestureDetector(
                         onTap: () {
                           Navigator.pop(ctx);
@@ -3088,12 +3126,20 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                     color: i == _current
                                         ? kPrimary
                                         : Colors.transparent,
-                                    width: 2.5,
+                                    width: 3,
                                   ),
                                   borderRadius: BorderRadius.circular(8),
+                                  boxShadow: i == _current
+                                      ? [
+                                          BoxShadow(
+                                            color: kPrimary
+                                                .withValues(alpha: 0.35),
+                                            blurRadius: 8,
+                                          )
+                                        ]
+                                      : null,
                                 ),
-                                child: _buildPage(i,
-                                    thumb: true, interactive: false),
+                                child: _thumbTile(i),
                               ),
                             ),
                             const SizedBox(height: 3),
