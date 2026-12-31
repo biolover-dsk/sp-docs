@@ -13,7 +13,6 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pdfrx/pdfrx.dart';
-import 'package:vector_math/vector_math_64.dart' show Quaternion, Vector3;
 
 /// Reading colour modes for the smooth viewer.
 enum SmoothColorMode { light, sepia, dark }
@@ -297,12 +296,12 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
                 final y = docH <= hh * 2
                     ? docH / 2
                     : pos.dy.clamp(hh, docH - hh);
-                return Matrix4.compose(
-                  Vector3(-x * zoom + viewSize.width / 2,
-                      -y * zoom + viewSize.height / 2, 0),
-                  Quaternion.identity(),
-                  Vector3(zoom, zoom, zoom),
-                );
+                return Matrix4.identity()
+                  ..storage[0] = zoom
+                  ..storage[5] = zoom
+                  ..storage[10] = zoom
+                  ..storage[12] = -x * zoom + viewSize.width / 2
+                  ..storage[13] = -y * zoom + viewSize.height / 2;
               },
               pageOverlaysBuilder: widget.pageOverlayBuilder == null
                   ? null
