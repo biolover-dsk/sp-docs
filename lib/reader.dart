@@ -1007,9 +1007,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
       }
       _rasterRunning++;
       try {
-        await for (final page
-            in Printing.raster(_bytes!, pages: [orig], dpi: dpi)) {
-          return await page.toPng();
+        final bytes = _bytes;
+        if (bytes == null) throw StateError('no document bytes');
+        // Timeout so a stuck native render can never deadlock the
+        // queue (which would freeze every later page forever).
+        await for (final page in Printing.raster(bytes,
+                pages: [orig], dpi: dpi)
+            .timeout(const Duration(seconds: 30))) {
+          return await page
+              .toPng()
+              .timeout(const Duration(seconds: 30));
         }
       } catch (_) {
       } finally {
@@ -4628,7 +4635,7 @@ class _RasterImageState extends State<_RasterImage> {
   }
 
   void _listen(Future<Uint8List?> f) {
-    f.then((png) {
+    f.catchError((_) => null).then((png) {
       if (!mounted || f != widget.future) return;
       setState(() {
         if (png != null) {
@@ -4747,7 +4754,9 @@ class _ZoomablePageState extends State<_ZoomablePage>
     // Ask for a sharper render as soon as a tier is crossed (the old
     // image stays visible until it arrives), and drop back at scale 1.
     final wantDpi = _dpiFor(scale);
-    if (wantDpi != _dpi && (wantDpi > _dpi || scale <= 1.05)) {
+    if (mounted &&
+        wantDpi != _dpi &&
+        (wantDpi > _dpi || scale <= 1.05)) {
       setState(() => _dpi = wantDpi);
     }
     _scale = scale;
@@ -4773,7 +4782,21 @@ class _ZoomablePageState extends State<_ZoomablePage>
   }
 
   void _animateTo(Matrix4 target) {
-    _animateTo(target);
+    // CRASH FIX: this used to call itself -> infinite recursion ->
+    // StackOverflow on every normal touch release (scale ~1), which
+    // killed the app as soon as the user scrolled to page 2.
+    if (!mounted) return;
+    // Already at the target (normal scroll touch): do nothing.
+    if ((_ctrl.value.getMaxScaleOnAxis() -
+                target.getMaxScaleOnAxis())
+            .abs() <
+        0.001) {
+      _ctrl.value = target;
+      return;
+    }
+    _animMatrix = Matrix4Tween(begin: _ctrl.value, end: target)
+        .animate(CurvedAnimation(parent: _anim, curve: Curves.easeOut));
+    _anim.forward(from: 0);
   }
 
   void _pointerDown(PointerDownEvent e) {
@@ -4826,8 +4849,11 @@ class _ZoomablePageState extends State<_ZoomablePage>
     } else {
       _panLast = null;
     }
-    if (_pointers.isEmpty && _scale < 1.08) {
-      _animateTo(Matrix4.identity()); // always back to fit
+    // Snap back to fit only if actually off-fit (pinched below 1 or
+    // barely zoomed). A plain scroll/swipe touch ends at scale 1 and
+    // must not trigger anything.
+    if (_pointers.isEmpty && _scale < 1.08 && (_scale - 1).abs() > 0.001) {
+      _animateTo(Matrix4.identity());
     }
   }
 
