@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:image/image.dart' as img;
 import 'package:image_picker/image_picker.dart';
 import 'package:printing/printing.dart';
@@ -19,6 +20,7 @@ import 'smart_save.dart'
         compressPdfBytes,
         estimateCompressedSize,
         formatFileSize;
+import 'text_clean.dart';
 import 'theme.dart';
 import 'utils.dart' show copyPages, safeName, watermarkText;
 
@@ -513,6 +515,9 @@ class _TextItem {
   double size;
   Color color;
   bool bold;
+  bool italic;
+  String family; // Helvetica | Times | Courier (detected se map)
+  String detectedFont; // original font name, dikhane ke liye
   String family;
   bool highlight;
   double opacity;
@@ -633,6 +638,23 @@ class _ProAddTextState extends _ProPdfState<ProAddText> {
       }
     }
     return null;
+  }
+
+  Future<PdfFont> _editFont(_EditItem e) async {
+    final hasHindi = e.replacement.runes.any((r) => r >= 0x0900 && r <= 0x097F);
+    if (hasHindi) {
+      try {
+        final data =
+            await rootBundle.load('assets/fonts/NotoSansDevanagari.ttf');
+        return PdfTrueTypeFont(data.buffer.asUint8List(), e.size,
+            style: e.bold
+                ? PdfFontStyle.bold
+                : e.italic
+                    ? PdfFontStyle.italic
+                    : PdfFontStyle.regular);
+      } catch (_) {}
+    }
+    return _font(e.family, e.size, bold: e.bold, italic: e.italic);
   }
 
   Future<void> _save() async {
@@ -781,6 +803,15 @@ class _ProAddTextState extends _ProPdfState<ProAddText> {
             onChanged: (v) {
               pushHistory();
               setState(() => sel.bold = v);
+            },
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Italic'),
+            value: sel.italic,
+            onChanged: (v) {
+              pushHistory();
+              setState(() => sel.italic = v);
             },
           ),
           SwitchListTile(
@@ -1612,6 +1643,9 @@ class _EditItem {
     this.size = 12,
     this.color = const Color(0xFF2D2440),
     this.bold = false,
+    this.italic = false,
+    this.family = 'Helvetica',
+    this.detectedFont = '',
   });
   Map<String, dynamic> toJson() => {
         'p': page,
@@ -1621,6 +1655,9 @@ class _EditItem {
         's': size,
         'c': color.toARGB32(),
         'b': bold,
+        'i': italic,
+        'f': family,
+        'df': detectedFont,
       };
   factory _EditItem.fromJson(Map<String, dynamic> j) => _EditItem(
         page: j['p'] ?? 0,
@@ -1630,11 +1667,14 @@ class _EditItem {
           (j['r'][2] as num).toDouble(),
           (j['r'][3] as num).toDouble(),
         ),
-        original: j['o'] ?? '',
-        replacement: j['t'] ?? '',
+        original: cleanExtractedText('${j['o'] ?? ''}'),
+        replacement: cleanExtractedText('${j['t'] ?? ''}'),
         size: (j['s'] as num).toDouble(),
         color: Color(j['c'] as int),
         bold: j['b'] == true,
+        italic: j['i'] == true,
+        family: j['f'] ?? 'Helvetica',
+        detectedFont: j['df'] ?? '',
       );
 }
 
@@ -1652,7 +1692,7 @@ class _ProEditTextState extends _ProPdfState<ProEditText> {
   final List<_EditItem> edits = [];
   int selected = -1;
   final _ctrl = TextEditingController();
-  List<({String text, Rect bounds, double fontSize})> _lines = [];
+  List<({String text, Rect bounds, double fontSize, String family, String detected, bool bold, bool italic})> _lines = [];
   bool _linesLoadedFor = false;
   int _linesPage = -1;
   Color coverColor = Colors.white;
@@ -1715,8 +1755,41 @@ class _ProEditTextState extends _ProPdfState<ProEditText> {
           PdfTextExtractor(doc).extractTextLines(startPageIndex: pageIndex);
       _lines = [
         for (final l in lines)
-          if (l.text.trim().isNotEmpty)
-            (text: l.text, bounds: l.bounds, fontSize: l.fontSize),
+          if (cleanExtractedText(l.text).trim().isNotEmpty)
+            () {
+              // Original font detect karo (naam/style), jo mile wahi
+              // replacement me lagega; user baad me badal sakta hai.
+              var detected = '';
+              var bold = false, italic = false;
+              try {
+                final dynamic d = l;
+                detected = '${d.fontName ?? ''}';
+                final style = '${d.fontStyle ?? ''}'.toLowerCase();
+                bold = style.contains('bold') ||
+                    detected.toLowerCase().contains('bold');
+                italic = style.contains('italic') ||
+                    detected.toLowerCase().contains('italic') ||
+                    detected.toLowerCase().contains('oblique');
+              } catch (_) {}
+              final low = detected.toLowerCase();
+              final family = (low.contains('times') ||
+                      low.contains('serif') ||
+                      low.contains('roman') ||
+                      low.contains('georgia'))
+                  ? 'Times'
+                  : (low.contains('courier') || low.contains('mono'))
+                      ? 'Courier'
+                      : 'Helvetica';
+              return (
+                text: cleanExtractedText(l.text),
+                bounds: l.bounds,
+                fontSize: l.fontSize,
+                family: family,
+                detected: detected,
+                bold: bold,
+                italic: italic,
+              );
+            }(),
       ];
       doc.dispose();
     } catch (_) {
@@ -1745,7 +1818,7 @@ class _ProEditTextState extends _ProPdfState<ProEditText> {
       }
     }
     // Nearest extracted line?
-    ({String text, Rect bounds, double fontSize})? best;
+    ({String text, Rect bounds, double fontSize, String family, String detected, bool bold, bool italic})? best;
     var bestDist = double.infinity;
     for (final l in _lines) {
       final inflated = l.bounds.inflate(6);
@@ -1757,6 +1830,14 @@ class _ProEditTextState extends _ProPdfState<ProEditText> {
         }
       }
     }
+    if (best == null && _lines.isNotEmpty) {
+      // Har text editable: paas wali line pakdo, chahe tap thoda door ho.
+      var bd = 60.0;
+      for (final l in _lines) {
+        final d = (l.bounds.center - pt).distance;
+        if (d < bd) { bd = d; best = l; }
+      }
+    }
     pushHistory();
     final item = best != null
         ? _EditItem(
@@ -1765,6 +1846,10 @@ class _ProEditTextState extends _ProPdfState<ProEditText> {
             original: best.text,
             replacement: best.text,
             size: best.fontSize > 0 ? best.fontSize : 12,
+            bold: best.bold,
+            italic: best.italic,
+            family: best.family,
+            detectedFont: best.detected,
           )
         : _EditItem(
             page: pageIndex,
@@ -1785,6 +1870,10 @@ class _ProEditTextState extends _ProPdfState<ProEditText> {
           content: Text('Tap a line of text on the page to edit it.')));
       return;
     }
+    final fonts = <_EditItem, PdfFont>{};
+    for (final e in edits) {
+      fonts[e] = await _editFont(e);
+    }
     await saveWith((out) {
       for (final e in edits) {
         final page = out.pages[e.page.clamp(0, out.pages.count - 1)];
@@ -1795,8 +1884,8 @@ class _ProEditTextState extends _ProPdfState<ProEditText> {
             bounds: e.rect.inflate(1.5));
         if (e.replacement.trim().isNotEmpty) {
           g.drawString(
-            e.replacement,
-            _font('Helvetica', e.size, bold: e.bold),
+            cleanExtractedText(e.replacement),
+            fonts[e] ?? _font(e.family, e.size, bold: e.bold, italic: e.italic),
             brush: PdfSolidBrush(_pdfColor(e.color)),
             bounds: Rect.fromLTWH(e.rect.left, e.rect.top,
                 page.getClientSize().width - e.rect.left, e.size + 8),
@@ -1865,6 +1954,16 @@ class _ProEditTextState extends _ProPdfState<ProEditText> {
                     style: TextStyle(
                       fontSize: edits[i].size * scale,
                       color: edits[i].color,
+                      letterSpacing: 0,
+                      fontFamilyFallback: kFontFallback,
+                      fontFamily: edits[i].family == 'Times'
+                          ? 'serif'
+                          : edits[i].family == 'Courier'
+                              ? 'monospace'
+                              : null,
+                      fontStyle: edits[i].italic
+                          ? FontStyle.italic
+                          : FontStyle.normal,
                       fontWeight:
                           edits[i].bold ? FontWeight.bold : FontWeight.normal,
                     ),
@@ -1883,10 +1982,15 @@ class _ProEditTextState extends _ProPdfState<ProEditText> {
         if (_lines.isNotEmpty) ...[
           _label('Text lines on this page'),
           Wrap(spacing: 6, runSpacing: 6, children: [
-            for (final l in _lines.take(24))
+            for (final l in _lines)
               ActionChip(
                 label: Text(
-                    l.text.length > 28 ? '${l.text.substring(0, 28)}…' : l.text),
+                  l.text.runes.length > 28
+                      ? '${String.fromCharCodes(l.text.runes.take(28))}…'
+                      : l.text,
+                  style: const TextStyle(
+                      letterSpacing: 0, fontFamilyFallback: kFontFallback),
+                ),
                 onPressed: () => _tapPage(Offset(
                     l.bounds.center.dx / pagePtSize.width,
                     l.bounds.center.dy / pagePtSize.height)),
@@ -1896,13 +2000,37 @@ class _ProEditTextState extends _ProPdfState<ProEditText> {
         if (sel != null) ...[
           _label('Replacement text'),
           if (sel.original.isNotEmpty)
-            Text('Original: ${sel.original}',
-                style: const TextStyle(color: kMuted, fontSize: 13)),
+            Text('Original: ${cleanExtractedText(sel.original)}',
+                style: const TextStyle(
+                    color: kMuted,
+                    fontSize: 13,
+                    letterSpacing: 0,
+                    fontFamilyFallback: kFontFallback)),
+          if (sel.detectedFont.isNotEmpty)
+            Text(
+                'Detected font: ${sel.detectedFont} · ${sel.size.toStringAsFixed(1)}pt'
+                '${sel.bold ? ' · Bold' : ''}${sel.italic ? ' · Italic' : ''}',
+                style: const TextStyle(color: kMuted, fontSize: 12.5)),
           TextField(
             controller: _ctrl,
+            style: const TextStyle(
+                letterSpacing: 0, fontFamilyFallback: kFontFallback),
             decoration: const InputDecoration(labelText: 'New text'),
-            onChanged: (v) => setState(() => sel.replacement = v),
+            onChanged: (v) =>
+                setState(() => sel.replacement = cleanExtractedText(v)),
           ),
+          _label('Font style'),
+          Wrap(spacing: 6, children: [
+            for (final f in const ['Helvetica', 'Times', 'Courier'])
+              ChoiceChip(
+                label: Text(f),
+                selected: sel.family == f,
+                onSelected: (_) {
+                  pushHistory();
+                  setState(() => sel.family = f);
+                },
+              ),
+          ]),
           _sliderRow('Font size', sel.size, 7, 40,
               (v) => setState(() => sel.size = v),
               display: sel.size.toStringAsFixed(1), onStart: pushHistory),
