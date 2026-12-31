@@ -4795,9 +4795,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
                       Expanded(
                         child: Text(
                           hasKey
-                              ? 'Gemini connected (gemini-2.0-flash)'
-                              : 'Offline mode — summary, MCQ and flashcards '
-                                  'work without internet',
+                              ? 'Online AI on — your own Gemini key, internet se chal raha hai'
+                              : 'Offline study tools ready — Summary, MCQ, Flashcards bina internet. Online AI ke liye apni Gemini key add karo (optional)',
                           style: const TextStyle(color: kMuted),
                         ),
                       ),
@@ -4807,7 +4806,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                           hasKey = saved;
                           setLocal(() {});
                         },
-                        child: Text(hasKey ? 'Change key' : 'Add Gemini key'),
+                        child: Text(hasKey ? 'Change key' : 'Add my key'),
                       ),
                     ],
                   ),

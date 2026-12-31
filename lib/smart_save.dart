@@ -602,11 +602,10 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
         'text': _effectiveBase,
       });
       if (ok == true) return;
-      throw 'Native share unavailable';
-    } on MissingPluginException {
-      // fall through to share_plus
-    } on PlatformException {
-      // fall through to share_plus
+      // Native direct share unavailable (app not installed / R8 / OEM):
+      // fall through to share_plus system sheet, never error out.
+    } catch (_) {
+      // MissingPlugin / Platform / any native failure: share_plus fallback.
     }
     await Share.shareXFiles(
       files.map((f) => XFile(f.path, mimeType: mime)).toList(),
