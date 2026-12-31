@@ -60,6 +60,7 @@ jobs:
           mkdir -p android/app/src/main/res/drawable android/app/src/main/res/drawable-v21
           python3 - <<'PYEOF2'
           from PIL import Image
+          import pathlib
           sp = Image.open('assets/splash.png').convert('RGB')
           sp.thumbnail((720, 1280), Image.LANCZOS)
           for d in ('drawable','drawable-v21'):
