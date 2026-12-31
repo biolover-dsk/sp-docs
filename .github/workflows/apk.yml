@@ -180,7 +180,7 @@ jobs:
       - name: Get packages
         run: flutter pub get
       - name: Build APK (unsigned, apni key se sign hoga)
-        run: flutter build apk --release --build-number=${{ github.run_number }} --obfuscate --split-debug-info=/tmp/symbols --strip
+        run: flutter build apk --release --build-number=${{ github.run_number }} --obfuscate --split-debug-info=/tmp/symbols
       - name: Verify Hindi font + launcher icons inside APK
         run: |
           unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -i NotoSansDevanagari
