@@ -1032,6 +1032,32 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return fut;
   }
 
+  int _prefetchGen = 0;
+
+  /// Idle prefetch: render the next pages before the user reaches them,
+  /// so scrolling never waits on a render. Only runs when the render
+  /// queue is idle, so visible pages always win.
+  void _prefetchAround(int page) {
+    final gen = ++_prefetchGen;
+    Future<void>.delayed(const Duration(milliseconds: 120), () async {
+      for (final d in [1, 2, -1, 3]) {
+        if (!mounted || gen != _prefetchGen) return;
+        final i = page + d;
+        if (i < 0 || i >= _pageCount) continue;
+        final ref = _pages[i];
+        if (ref.orig == null) continue;
+        // Wait for an idle moment; never compete with visible renders.
+        var tries = 0;
+        while (_rasterRunning > 0 && tries++ < 40) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          if (!mounted || gen != _prefetchGen) return;
+        }
+        if (_rasterRunning > 0) return;
+        await _raster(ref.orig!, d == 3 ? 48 : 140);
+      }
+    });
+  }
+
   // ----- navigation -----
 
   double _pageHeightAt(int i, double width) {
@@ -1082,6 +1108,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (page != _current && mounted) {
       setState(() => _current = page);
       _persistPosition();
+      _prefetchAround(page);
     }
   }
 
@@ -1218,6 +1245,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
     } else {
       inner = _RasterImage(
           future: _raster(ref.orig!, thumb ? 48 : dpi),
+          // Low-res placeholder: shows instantly (usually prefetched /
+          // cached) while the sharp render finishes, then swaps in.
+          placeholderFuture: thumb ? null : _raster(ref.orig!, 48),
           decodeWidth: thumb
               ? 240
               : (MediaQuery.of(context).size.width *
@@ -1631,7 +1661,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final inset = _pageInset;
     return ListView.builder(
       controller: _scrollCtrl,
-      cacheExtent: 200, // only visible page(s) + a sliver render
+      cacheExtent: 900, // pre-build next page (placeholder) for smooth scroll
       // Pen active or a page zoomed in: list cannot scroll, so only the
       // ink / the zoomed page pan moves.
       physics: (drawing || _listZoomed)
@@ -1644,7 +1674,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
       itemBuilder: (ctx, i) {
         if (i.isOdd) return _insertSeparator(i ~/ 2);
         final page = i ~/ 2;
-        return Stack(
+        return RepaintBoundary(
+            child: Stack(
           children: [
             _zoomablePage(page, fit: false),
             if (_chromeShown)
@@ -1663,7 +1694,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
               ),
             ),
           ],
-        );
+        ));
       },
     );
   }
@@ -1691,10 +1722,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 _pageZoomed = false;
               });
               _persistPosition();
+              _prefetchAround(i);
             },
-            itemBuilder: (ctx, i) => Padding(
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-              child: _zoomablePage(i),
+            itemBuilder: (ctx, i) => RepaintBoundary(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+                child: _zoomablePage(i),
+              ),
             ),
           ),
         ),
@@ -4612,20 +4646,31 @@ class _ReaderScreenState extends State<ReaderScreen> {
 /// sharper one loads, then swaps — no white flash / spinner on zoom.
 class _RasterImage extends StatefulWidget {
   final Future<Uint8List?> future;
+  final Future<Uint8List?>? placeholderFuture;
   final int decodeWidth;
-  const _RasterImage({required this.future, this.decodeWidth = 1200});
+  const _RasterImage(
+      {required this.future, this.placeholderFuture, this.decodeWidth = 1200});
   @override
   State<_RasterImage> createState() => _RasterImageState();
 }
 
 class _RasterImageState extends State<_RasterImage> {
   Uint8List? _png;
+  Uint8List? _placeholder;
   bool _failed = false;
 
   @override
   void initState() {
     super.initState();
     _listen(widget.future);
+    final ph = widget.placeholderFuture;
+    if (ph != null) {
+      ph.catchError((_) => null).then((png) {
+        if (mounted && png != null && _png == null) {
+          setState(() => _placeholder = png);
+        }
+      });
+    }
   }
 
   @override
@@ -4656,6 +4701,11 @@ class _RasterImageState extends State<_RasterImage> {
           gaplessPlayback: true,
           cacheWidth: widget.decodeWidth);
     }
+    if (_placeholder != null) {
+      // Instant low-res page; sharp render swaps in when ready.
+      return Image.memory(_placeholder!,
+          fit: BoxFit.fill, gaplessPlayback: true, cacheWidth: 360);
+    }
     return Container(
       color: Colors.white,
       alignment: Alignment.center,
@@ -4663,10 +4713,7 @@ class _RasterImageState extends State<_RasterImage> {
       child: _failed
           ? const Text('Could not render this page',
               textAlign: TextAlign.center, style: TextStyle(color: kMuted))
-          : const SizedBox(
-              width: 26,
-              height: 26,
-              child: CircularProgressIndicator(strokeWidth: 2.5)),
+          : const SizedBox.shrink(),
     );
   }
 }

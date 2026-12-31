@@ -10,8 +10,8 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // Cap decoded-image memory: big PDF page bitmaps are the main OOM
   // risk on low-RAM phones. 48 MB is plenty for visible pages.
-  PaintingBinding.instance.imageCache.maximumSizeBytes = 48 << 20;
-  PaintingBinding.instance.imageCache.maximumSize = 60;
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 96 << 20;
+  PaintingBinding.instance.imageCache.maximumSize = 120;
   await AppSettings.load();
   // Galti ho to app band na ho, aasan message dikhe.
   FlutterError.onError = (details) {
