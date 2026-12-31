@@ -16,6 +16,7 @@ import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.view.WindowManager
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
@@ -179,6 +180,19 @@ class MainActivity : FlutterFragmentActivity() {
                         } catch (e: Exception) {
                             result.error("SAVE_FAILED", e.message, null)
                         }
+                    }
+                    "setSecure" -> {
+                        // FLAG_SECURE: screenshot / screen recording band.
+                        // Sirf Private Folder khula ho tab ON hota hai.
+                        val on = call.argument<Boolean>("on") ?: false
+                        if (on) {
+                            window.addFlags(
+                                WindowManager.LayoutParams.FLAG_SECURE)
+                        } else {
+                            window.clearFlags(
+                                WindowManager.LayoutParams.FLAG_SECURE)
+                        }
+                        result.success(true)
                     }
                     "appSize" -> {
                         try {

@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 import 'errors.dart';
 import 'feedback.dart';
+import 'phone_save.dart';
 import 'settings.dart';
 import 'text_clean.dart';
 import 'theme.dart';
@@ -225,6 +226,8 @@ class _StorageSectionState extends State<StorageSection> {
     var total = 0;
     try {
       await for (final e in dir.list(recursive: true, followLinks: false)) {
+        // Private Folder yahan kabhi nahi dikhega / delete nahi hoga.
+        if (e.path.contains('/private/')) continue;
         if (e is File) {
           try {
             total += await e.length();
@@ -250,7 +253,7 @@ class _StorageSectionState extends State<StorageSection> {
     final files = <_SavedFile>[];
     for (final (sub, label) in [
       ('library', 'App Library'),
-      ('private', 'Private Folder'),
+      // Private Folder excluded: wahan ki PDF Storage se delete nahi hogi.
       ('resume', 'Resume copy'),
       ('', 'App files'),
     ]) {
@@ -1136,8 +1139,100 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
   @override
   void initState() {
     super.initState();
+    _setSecure(true); // screenshot/recording band, sirf yahan
     _load();
     _initLock();
+  }
+
+  @override
+  void dispose() {
+    _setSecure(false);
+    super.dispose();
+  }
+
+  Future<void> _setSecure(bool on) async {
+    try {
+      await const MethodChannel('pdf_tools_shubh/gallery')
+          .invokeMethod('setSecure', {'on': on});
+    } catch (_) {}
+  }
+
+  /// Remove = pehle poochho kahan move karna hai (destination picker),
+  /// wahan save hone ke baad hi private copy hategi.
+  Future<void> _removeFile(File f) async {
+    final name = f.path.split('/').last;
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text('Remove "$name"?',
+                style: const TextStyle(
+                    fontSize: 17, fontWeight: FontWeight.w800, color: kInk)),
+            const SizedBox(height: 6),
+            const Text('Pehle batao kahan move karna hai:',
+                style: TextStyle(color: kMuted)),
+            const SizedBox(height: 14),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(50)),
+              onPressed: () => Navigator.pop(ctx, 'picker'),
+              icon: const Icon(Icons.folder_open),
+              label: const Text('Phone me location chuno (move)'),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(50)),
+              onPressed: () => Navigator.pop(ctx, 'library'),
+              icon: const Icon(Icons.library_books),
+              label: const Text('App Library me move karo'),
+            ),
+            const SizedBox(height: 10),
+            TextButton.icon(
+              onPressed: () => Navigator.pop(ctx, 'delete'),
+              icon: const Icon(Icons.delete_outline,
+                  color: Color(0xFFE63946)),
+              label: const Text('Hamesha ke liye delete karo',
+                  style: TextStyle(color: Color(0xFFE63946))),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+          ]),
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+    try {
+      if (choice == 'picker') {
+        final saved =
+            await saveBytesViaPicker(name, await f.readAsBytes());
+        if (saved == null) return; // picker cancel: file private me hi rahi
+        await f.delete();
+      } else if (choice == 'library') {
+        final docs = await getApplicationDocumentsDirectory();
+        final lib = Directory('${docs.path}/library');
+        if (!await lib.exists()) await lib.create(recursive: true);
+        await f.copy('${lib.path}/$name');
+        await f.delete();
+      } else {
+        await f.delete();
+      }
+      await _load();
+      if (mounted) {
+        showActionFeedback(context, FeedbackKind.delete,
+            message: choice == 'delete'
+                ? 'PDF deleted'
+                : 'PDF private folder se move ho gayi');
+      }
+    } catch (e) {
+      if (mounted) await showError(context, e);
+    }
   }
 
   Future<void> _load() async {
@@ -1259,12 +1354,7 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
                           await saveFileFlow(context, f);
                         }
                       } else if (v == 'delete') {
-                        await f.delete();
-                        await _load();
-                        if (context.mounted) {
-                          showActionFeedback(
-                              context, FeedbackKind.delete);
-                        }
+                        await _removeFile(f);
                       }
                     },
                     itemBuilder: (_) => [
@@ -1276,7 +1366,7 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
                           child: Text('Save to phone')),
                       PopupMenuItem(
                           value: 'delete',
-                          child: Text('Delete')),
+                          child: Text('Remove / move…')),
                     ],
                   ),
                 ),
