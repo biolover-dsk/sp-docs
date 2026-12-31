@@ -1944,13 +1944,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
           icon: const Icon(Icons.delete, color: Color(0xFFE63946)),
           onPressed: locked
               ? null
-              : () => setState(() {
+              : () {
+                  _forceUndoPoint();
+                  setState(() {
                     if (st != null) _strokes.remove(st);
                     if (note != null) _notes.remove(note);
                     _clearSelection();
                     _markEdited();
                     _persistAnnotations();
-                  }); },
+                  });
+                },
         ),
         IconButton(
           tooltip: 'Done',
