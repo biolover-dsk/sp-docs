@@ -137,6 +137,8 @@ abstract class _ProPdfState<T extends StatefulWidget> extends State<T> {
   List<Size> pageSizes = [];
   final Map<int, Uint8List> _thumbs = {};
   bool busy = false;
+  bool _controlsOpen = true; // collapsible bottom sheet
+  bool _fullScreen = false; // big full-screen editable preview
 
   String get title;
   String get fallbackBase;
@@ -231,7 +233,7 @@ abstract class _ProPdfState<T extends StatefulWidget> extends State<T> {
     if (_thumbs.containsKey(page)) return;
     try {
       await for (final raster
-          in Printing.raster(bytes!, pages: [page], dpi: 120)) {
+          in Printing.raster(bytes!, pages: [page], dpi: 175)) {
         final png = await raster.toPng();
         if (mounted) setState(() => _thumbs[page] = png);
       }
@@ -298,7 +300,7 @@ abstract class _ProPdfState<T extends StatefulWidget> extends State<T> {
     }
     final thumb = _thumbs[pageIndex];
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
       child: Center(
         child: AspectRatio(
           aspectRatio: pagePtSize.width / pagePtSize.height,
@@ -329,6 +331,25 @@ abstract class _ProPdfState<T extends StatefulWidget> extends State<T> {
                     const Center(child: CircularProgressIndicator()),
                   if (overlay != null)
                     overlay(size, size.width / pagePtSize.width),
+                  Positioned(
+                    top: 6,
+                    right: 6,
+                    child: Material(
+                      color: Colors.white.withValues(alpha: 0.92),
+                      shape: const CircleBorder(),
+                      elevation: 2,
+                      child: IconButton(
+                        tooltip: _fullScreen
+                            ? 'Exit full screen'
+                            : 'Full-screen editor',
+                        icon: Icon(_fullScreen
+                            ? Icons.fullscreen_exit
+                            : Icons.fullscreen),
+                        onPressed: () =>
+                            setState(() => _fullScreen = !_fullScreen),
+                      ),
+                    ),
+                  ),
                 ]),
               );
             }),
@@ -374,35 +395,50 @@ abstract class _ProPdfState<T extends StatefulWidget> extends State<T> {
     required String saveLabel,
     required VoidCallback? onSave,
     IconData saveIcon = Icons.save,
-  }) =>
-      Scaffold(
-        appBar: AppBar(title: Text(title), actions: [
-          if (supportsHistory) ...[
-            IconButton(
-                icon: const Icon(Icons.undo),
-                tooltip: 'Undo',
-                onPressed: _undoStack.isEmpty ? null : undo),
-            IconButton(
-                icon: const Icon(Icons.redo),
-                tooltip: 'Redo',
-                onPressed: _redoStack.isEmpty ? null : redo),
-          ],
-        ]),
-        body: PastelBackground(
-          child: Column(children: [
-            pickerCard(),
-            pageNav(),
-            Expanded(child: preview),
-            Container(
-              constraints: BoxConstraints(
-                  maxHeight: MediaQuery.sizeOf(context).height * 0.42),
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                children: controls,
+  }) {
+    // Collapsible bottom sheet: preview stays BIG, controls fold away.
+    Widget controlsSheet() => Container(
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+            boxShadow: [BoxShadow(color: Colors.black12, blurRadius: 12)],
+          ),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            InkWell(
+              onTap: () => setState(() => _controlsOpen = !_controlsOpen),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 8, 4),
+                child: Row(children: [
+                  Container(
+                    width: 42,
+                    height: 5,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFD8D0EA),
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  const Text('Controls',
+                      style: TextStyle(fontWeight: FontWeight.w800)),
+                  const Spacer(),
+                  Icon(_controlsOpen
+                      ? Icons.keyboard_arrow_down
+                      : Icons.keyboard_arrow_up),
+                ]),
               ),
             ),
+            if (_controlsOpen)
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                    maxHeight: MediaQuery.sizeOf(context).height *
+                        (_fullScreen ? 0.38 : 0.30)),
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  children: controls,
+                ),
+              ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
               child: FilledButton.icon(
                 onPressed: busy || bytes == null ? null : onSave,
                 icon: Icon(saveIcon),
@@ -410,8 +446,60 @@ abstract class _ProPdfState<T extends StatefulWidget> extends State<T> {
               ),
             ),
           ]),
+        );
+
+    if (_fullScreen) {
+      // Full-screen editor: page fills the screen, drag elements right
+      // there, controls in the collapsible sheet at the bottom.
+      return Scaffold(
+        body: PastelBackground(
+          child: SafeArea(
+            child: Stack(children: [
+              Positioned.fill(child: preview),
+              Positioned(
+                top: 2,
+                left: 6,
+                child: Material(
+                  color: Colors.white.withValues(alpha: 0.92),
+                  shape: const CircleBorder(),
+                  elevation: 2,
+                  child: IconButton(
+                    tooltip: 'Exit full screen',
+                    icon: const Icon(Icons.close),
+                    onPressed: () => setState(() => _fullScreen = false),
+                  ),
+                ),
+              ),
+              Positioned(left: 0, right: 0, bottom: 0, child: controlsSheet()),
+            ]),
+          ),
         ),
       );
+    }
+    return Scaffold(
+      appBar: AppBar(title: Text(title), actions: [
+        if (supportsHistory) ...[
+          IconButton(
+              icon: const Icon(Icons.undo),
+              tooltip: 'Undo',
+              onPressed: _undoStack.isEmpty ? null : undo),
+          IconButton(
+              icon: const Icon(Icons.redo),
+              tooltip: 'Redo',
+              onPressed: _redoStack.isEmpty ? null : redo),
+        ],
+      ]),
+      body: PastelBackground(
+        child: Column(children: [
+          pickerCard(),
+          pageNav(),
+          Expanded(child: preview), // BIG preview
+          controlsSheet(),
+        ]),
+      ),
+    );
+  }
+
 }
 
 // ---------------------------------------------------------------------------
@@ -2226,7 +2314,7 @@ class _ProImageScanPdfState extends State<ProImageScanPdf> {
                         textAlign: TextAlign.center,
                         style: TextStyle(color: kMuted, fontSize: 16)))
                 : Padding(
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.all(6),
                     child: Center(
                       child: AspectRatio(
                         aspectRatio: previewPage.width / previewPage.height,
@@ -2845,10 +2933,10 @@ class _ProTextToPdfState extends State<ProTextToPdf> {
       body: PastelBackground(
         child: Column(children: [
           // Live page preview
-          SizedBox(
-            height: 190,
+          Expanded(
+            flex: 5,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
               child: Center(
                 child: AspectRatio(
                   aspectRatio: page.width / page.height,
@@ -2910,6 +2998,7 @@ class _ProTextToPdfState extends State<ProTextToPdf> {
             ),
           ),
           Expanded(
+            flex: 4,
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
               children: [
