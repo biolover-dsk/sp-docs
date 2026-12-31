@@ -559,6 +559,51 @@ class _ReaderScreenState extends State<ReaderScreen> {
   double _imgStartW = 0, _imgStartH = 0, _imgStartX = 0, _imgStartY = 0;
   Offset _imgFocalStart = Offset.zero;
   bool _pageZoomed = false; // current page zoomed >1: PageView locked so pan works
+  bool _listZoomed = false; // a scroll-list page is zoomed: list locked so pan works
+  // Immersive reading (Google Drive style): toolbars hide in landscape,
+  // tap the page to show them, tap again to hide. Always shown while a
+  // drawing tool / selected photo needs its bar.
+  bool _chromeVisible = true;
+  bool? _wasLandscape;
+  bool get _chromeShown =>
+      _chromeVisible || _tool != _Tool.none || _selectedImage != null;
+  bool get _isLandscape {
+    final size = MediaQuery.of(context).size;
+    return size.width > size.height;
+  }
+  // Page side inset in the scroll list: edge-to-edge in landscape so the
+  // page fills the whole width, small margin in portrait.
+  double get _pageInset => _isLandscape ? 0 : 8;
+
+  void _toggleChrome() {
+    if (_tool != _Tool.none || _selectedImage != null) return;
+    setState(() => _chromeVisible = !_chromeVisible);
+  }
+
+  /// On rotation: landscape -> continuous scroll (page fills the width,
+  /// readable like Google Drive) with tools hidden; portrait -> tools back.
+  void _onOrientationChanged(bool landscape) {
+    if (!mounted) return;
+    setState(() {
+      _chromeVisible = !landscape;
+      if (landscape &&
+          (_layout == _LayoutMode.single ||
+              _layout == _LayoutMode.twoPage)) {
+        _layout = _LayoutMode.continuous;
+        _singleFromScroll = false;
+        _pageZoomed = false;
+      }
+    });
+    if (landscape && _pageCount > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            (_layout == _LayoutMode.continuous ||
+                _layout == _LayoutMode.autoScroll)) {
+          _jumpTo(_current, animate: false);
+        }
+      });
+    }
+  }
 
   // Search
   String _searchQuery = '';
@@ -942,9 +987,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   double _offsetForPage(int page, double width) {
-    var y = 12.0;
+    var y = _isLandscape ? 0.0 : 12.0;
     for (var i = 0; i < page && i < _pageCount; i++) {
-      y += _pageHeightAt(i, width - 24) + 44; // page + "+" separator
+      y += _pageHeightAt(i, width - _pageInset * 2) + 44; // page + separator
     }
     return y;
   }
@@ -957,10 +1002,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (!_scrollCtrl.hasClients || _pageCount == 0) return;
     final width = MediaQuery.of(context).size.width;
     final offset = _scrollCtrl.offset + 120;
-    var y = 12.0;
+    var y = _isLandscape ? 0.0 : 12.0;
     var page = 0;
     for (var i = 0; i < _pageCount; i++) {
-      final h = _pageHeightAt(i, width - 24) + 44;
+      final h = _pageHeightAt(i, width - _pageInset * 2) + 44;
       if (offset < y + h) {
         page = i;
         break;
@@ -1445,19 +1490,23 @@ class _ReaderScreenState extends State<ReaderScreen> {
       aspect: _displayAspect(index),
       fit: fit,
       locked: _tool != _Tool.none, // pen active: page must not move
-      onZoomChanged: fit && _layout == _LayoutMode.single
-          ? (z) {
-              if (z != _pageZoomed && mounted) {
-                setState(() => _pageZoomed = z);
-              }
-            }
-          : null,
-      // In the scroll list (fit == false), tapping a page opens it in
-      // single-page swipe mode. Double-tap zoom still works, and taps
-      // while a pen tool is active or the page is zoomed do nothing.
-      onTap: !fit && _tool == _Tool.none
-          ? () => _openSinglePage(index)
-          : null,
+      onZoomChanged: (z) {
+        if (!mounted) return;
+        if (fit && _layout == _LayoutMode.single) {
+          if (z != _pageZoomed) setState(() => _pageZoomed = z);
+        } else if (!fit && z != _listZoomed) {
+          setState(() => _listZoomed = z);
+        }
+      },
+      // Tap behaviour: landscape scroll / single-page -> show/hide the
+      // toolbars (immersive, Google Drive style); portrait scroll ->
+      // open that page in single-page swipe mode. Double-tap zoom still
+      // wins; taps while writing or zoomed do nothing.
+      onTap: _tool != _Tool.none
+          ? null
+          : (_isLandscape || fit)
+              ? _toggleChrome
+              : () => _openSinglePage(index),
       builder: (dpi) => _buildPage(index, dpi: dpi),
     );
   }
@@ -1482,6 +1531,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   Widget _insertSeparator(int afterPage) {
+    if (!_chromeShown) return const SizedBox(height: 44);
     return SizedBox(
       height: 44,
       child: Center(
@@ -1503,13 +1553,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Widget _continuousList() {
     final drawing = _tool != _Tool.none;
+    final inset = _pageInset;
     return ListView.builder(
       controller: _scrollCtrl,
-      // Pen active: list cannot scroll, only the ink moves.
-      physics: drawing
+      // Pen active or a page zoomed in: list cannot scroll, so only the
+      // ink / the zoomed page pan moves.
+      physics: (drawing || _listZoomed)
           ? const NeverScrollableScrollPhysics()
           : const ClampingScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
+      padding: EdgeInsets.fromLTRB(
+          inset, _isLandscape ? 0 : 12, inset, 24),
       // page, "+" separator, page, "+" separator, ... (also after last)
       itemCount: _pageCount * 2,
       itemBuilder: (ctx, i) {
@@ -1518,7 +1571,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
         return Stack(
           children: [
             _zoomablePage(page, fit: false),
-            Positioned(
+            if (_chromeShown)
+              Positioned(
               top: 6,
               right: 6,
               child: Material(
@@ -4155,6 +4209,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
   @override
   Widget build(BuildContext context) {
     final hasDoc = _bytes != null && _pageCount > 0;
+    final landscape = _isLandscape;
+    if (_wasLandscape != landscape) {
+      final first = _wasLandscape == null;
+      _wasLandscape = landscape;
+      // First build in portrait needs no change; rotation (or opening
+      // already in landscape) switches layout + chrome after this frame.
+      if (!first || landscape) {
+        WidgetsBinding.instance
+            .addPostFrameCallback((_) => _onOrientationChanged(landscape));
+      }
+    }
     return PopScope(
       canPop: !_edited && !_singleFromScroll,
       onPopInvokedWithResult: (didPop, _) {
@@ -4162,7 +4227,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
       },
       child: Scaffold(
         drawer: hasDoc ? _drawer() : null,
-        appBar: AppBar(
+        appBar: !_chromeShown
+            ? null
+            : AppBar(
           title: Text(_name, maxLines: 1, overflow: TextOverflow.ellipsis),
           actions: [
             if (hasDoc) ...[
@@ -4275,10 +4342,31 @@ class _ReaderScreenState extends State<ReaderScreen> {
                     ),
                   ),
                 ),
+              if (hasDoc && !_chromeShown)
+                Positioned(
+                  right: 14,
+                  bottom: 14,
+                  child: GestureDetector(
+                    onTap: _toggleChrome,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.55),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                      child: Text('${_current + 1} / $_pageCount',
+                          style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 12.5)),
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
-        bottomNavigationBar: hasDoc
+        bottomNavigationBar: hasDoc && _chromeShown
             ? SafeArea(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
