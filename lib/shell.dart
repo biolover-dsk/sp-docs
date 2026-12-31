@@ -52,7 +52,6 @@ class _MainShellState extends State<MainShell> {
   static const _photoPathKey = 'account_photo_path';
   static const _defaultNickname = 'SHUBHAM KUMAWAT';
 
-  static const _whatsAppUrl = 'https://wa.me/919571785468?text=Hello';
   static const _instagramUrl = 'https://ig.me/m/shubham.kumawat__';
 
   final _scaffoldKey = GlobalKey<ScaffoldState>();
@@ -258,7 +257,7 @@ class _MainShellState extends State<MainShell> {
     );
   }
 
-  /// Support links open directly in WhatsApp / Instagram (or browser).
+  /// Support link opens directly in Instagram (or browser).
   Future<void> _openSupportLink(String name, String url) async {
     Navigator.of(context).pop(); // Close the end drawer.
     _celebrateShell(context, kind: FeedbackKind.select, message: name, big: false);
@@ -434,13 +433,6 @@ class _MainShellState extends State<MainShell> {
                 ),
               ),
               _drawerSection('SUPPORT'),
-              _drawerTile(
-                icon: Icons.chat,
-                color: const Color(0xFF2EBA6B),
-                title: 'WhatsApp support',
-                subtitle: '+91 95717 85468',
-                onTap: () => _openSupportLink('WhatsApp', _whatsAppUrl),
-              ),
               _drawerTile(
                 icon: Icons.camera_alt,
                 color: const Color(0xFFF15BB5),
