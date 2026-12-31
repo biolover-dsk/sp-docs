@@ -266,19 +266,19 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
             controller: _controller,
             params: PdfViewerParams(
               margin: 8,
-              // Normal pan/zoom gestures (FingerGuard removed at
-              // user's request): one finger pans freely.
               panAxis: PanAxis.free,
               panEnabled: widget.interactionEnabled,
               // Zoom is pinch-only (two fingers); one finger pans/scrolls.
               scaleEnabled: widget.interactionEnabled,
-              // Gesture clamp (not a lock): one finger scrolls up/down
-              // in the current position; sideways movement is allowed
-              // only within the page/document bounds, so the page can
-              // never drift past its left/right edges or leave a gap.
-              // At fit-width this pins X to the centre (no sideways
-              // drift while scrolling); zoomed in, X pans freely until
-              // the page edge reaches the screen edge.
+              // Strict X clamp (video bug: one-finger scroll shifted
+              // the page sideways beyond the page area):
+              //  - at/near fit-width, X is LOCKED to the document
+              //    centre: diagonal scroll cannot drift sideways;
+              //  - zoomed in, X may pan only within the edges of the
+              //    page(s) currently on screen, never past them, so
+              //    no gap opens beside the page. (Clamping to the
+              //    whole document width was not enough: a page
+              //    narrower than the widest page could still shift.)
               normalizeMatrix: (matrix, viewSize, layout, controller) {
                 if (controller == null || !controller.isReady) {
                   return matrix;
@@ -290,9 +290,38 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
                 final hh = viewSize.height / 2 / zoom;
                 final docW = layout.documentSize.width;
                 final docH = layout.documentSize.height;
-                final x = docW <= hw * 2
-                    ? docW / 2
-                    : pos.dx.clamp(hw, docW - hw);
+                final fitZoom = viewSize.width / docW;
+                double x;
+                if (zoom <= fitZoom * 1.05) {
+                  x = docW / 2; // fit width: X locked centre
+                } else {
+                  // Edges of the page(s) intersecting the viewport.
+                  final layouts = layout.pageLayouts;
+                  var lo = 0, hi = layouts.length - 1, first = hi;
+                  while (lo <= hi) {
+                    final mid = (lo + hi) ~/ 2;
+                    if (layouts[mid].bottom > pos.dy - hh) {
+                      first = mid;
+                      hi = mid - 1;
+                    } else {
+                      lo = mid + 1;
+                    }
+                  }
+                  var left = docW, right = 0.0;
+                  for (var i = first;
+                      i < layouts.length && layouts[i].top < pos.dy + hh;
+                      i++) {
+                    left = math.min(left, layouts[i].left);
+                    right = math.max(right, layouts[i].right);
+                  }
+                  if (right <= left) {
+                    left = 0;
+                    right = docW;
+                  }
+                  x = right - left <= hw * 2
+                      ? (left + right) / 2
+                      : pos.dx.clamp(left + hw, right - hw);
+                }
                 final y = docH <= hh * 2
                     ? docH / 2
                     : pos.dy.clamp(hh, docH - hh);
