@@ -25,6 +25,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
+import java.io.OutputStream
 
 class MainActivity : FlutterFragmentActivity() {
     private var openWithChannel: MethodChannel? = null
@@ -95,9 +96,7 @@ class MainActivity : FlutterFragmentActivity() {
         }
         Thread {
             try {
-                contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
-                    ?: throw IllegalStateException(
-                        "Could not open the picked location for writing")
+                writeBytesVerified(uri, bytes, "wt")
                 runOnUiThread { result.success(uri.toString()) }
             } catch (e: Exception) {
                 runOnUiThread { result.error("SAVE_FAILED", e.message, null) }
@@ -117,8 +116,8 @@ class MainActivity : FlutterFragmentActivity() {
                         val bytes = call.argument<ByteArray>("bytes")
                         val name = call.argument<String>("name") ?: "image.jpg"
                         val folder = call.argument<String>("folder") ?: "SP Docs Pro"
-                        if (bytes == null) {
-                            result.error("SAVE_FAILED", "bytes missing", null)
+                        if (bytes == null || bytes.isEmpty()) {
+                            result.error("SAVE_FAILED", "Nothing to save (0 bytes)", null)
                         } else ensureStoragePermission { granted ->
                             if (!granted) {
                                 result.error("PERMISSION_DENIED",
@@ -136,8 +135,8 @@ class MainActivity : FlutterFragmentActivity() {
                         val name = call.argument<String>("name") ?: "document.pdf"
                         val mime = call.argument<String>("mime")
                             ?: "application/octet-stream"
-                        if (bytes == null) {
-                            result.error("SAVE_FAILED", "bytes missing", null)
+                        if (bytes == null || bytes.isEmpty()) {
+                            result.error("SAVE_FAILED", "Nothing to save (0 bytes)", null)
                         } else ensureStoragePermission { granted ->
                             if (!granted) {
                                 result.error("PERMISSION_DENIED",
@@ -159,8 +158,8 @@ class MainActivity : FlutterFragmentActivity() {
                         val name = call.argument<String>("name") ?: "document.pdf"
                         val mime = call.argument<String>("mime")
                             ?: "application/octet-stream"
-                        if (bytes == null) {
-                            result.error("SAVE_FAILED", "bytes missing", null)
+                        if (bytes == null || bytes.isEmpty()) {
+                            result.error("SAVE_FAILED", "Nothing to save (0 bytes)", null)
                         } else if (pendingCreateResult != null) {
                             result.error("SAVE_FAILED", "Save picker already open", null)
                         } else {
@@ -190,10 +189,7 @@ class MainActivity : FlutterFragmentActivity() {
                                 ?: throw IllegalArgumentException("bytes missing")
                             Thread {
                                 try {
-                                    contentResolver.openOutputStream(Uri.parse(uri), "wt")
-                                        ?.use { it.write(bytes) }
-                                        ?: throw IllegalStateException(
-                                            "Could not open the picked location for writing")
+                                    writeBytesVerified(Uri.parse(uri), bytes, "wt")
                                     runOnUiThread { result.success(true) }
                                 } catch (e: Exception) {
                                     runOnUiThread {
@@ -502,6 +498,79 @@ class MainActivity : FlutterFragmentActivity() {
         return false
     }
 
+
+    /// Writes ALL bytes, flushes + fsyncs, closes, then verifies the
+    /// stored size. Bug fixed: saved PDFs showed 0 B in Downloads —
+    /// the stream was written in one call with no flush/sync and the
+    /// MediaStore SIZE column was never updated, so Files showed 0 B
+    /// (and on some OEMs the data never landed). Now success is only
+    /// reported after the provider confirms the full size.
+    private fun writeBytesVerified(uri: Uri, bytes: ByteArray, mode: String? = null) {
+        if (bytes.isEmpty()) throw IllegalStateException("Nothing to save (0 bytes)")
+        val stream: OutputStream = (if (mode == null)
+            contentResolver.openOutputStream(uri)
+        else contentResolver.openOutputStream(uri, mode))
+            ?: throw IllegalStateException("Could not open location for writing")
+        stream.use { out ->
+            var off = 0
+            while (off < bytes.size) {
+                val n = minOf(64 * 1024, bytes.size - off)
+                out.write(bytes, off, n); off += n
+            }
+            out.flush()
+            if (out is FileOutputStream) {
+                try { out.fd.sync() } catch (_: Exception) {}
+            }
+        } // close() here, before any size check / IS_PENDING clear
+        val stored = storedSize(uri)
+        if (stored in 0 until bytes.size.toLong()) {
+            // Provider truncated / did not land: rewrite once, then recheck.
+            val retry: OutputStream = contentResolver.openOutputStream(uri, "wt")
+                ?: throw IllegalStateException("Save verify failed: $stored/${bytes.size} bytes")
+            retry.use { out -> out.write(bytes); out.flush()
+                if (out is FileOutputStream) try { out.fd.sync() } catch (_: Exception) {} }
+            val stored2 = storedSize(uri)
+            if (stored2 in 0 until bytes.size.toLong()) {
+                throw IllegalStateException(
+                    "Save incomplete: only $stored2 of ${bytes.size} bytes written")
+            }
+        }
+        try { contentResolver.notifyChange(uri, null) } catch (_: Exception) {}
+    }
+
+    /// Actual stored size via fd stat, falling back to SIZE column.
+    /// -1 = provider does not report a size (do not fail the save).
+    private fun storedSize(uri: Uri): Long {
+        try {
+            contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                val s = pfd.statSize
+                if (s >= 0) return s
+            }
+        } catch (_: Exception) {}
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
+                ?.use { c ->
+                    if (c.moveToFirst()) {
+                        val i = c.getColumnIndex(OpenableColumns.SIZE)
+                        if (i >= 0 && !c.isNull(i)) return c.getLong(i)
+                    }
+                }
+        } catch (_: Exception) {}
+        return -1L
+    }
+
+    private fun writeFileVerified(file: File, bytes: ByteArray) {
+        if (bytes.isEmpty()) throw IllegalStateException("Nothing to save (0 bytes)")
+        FileOutputStream(file).use { out ->
+            out.write(bytes); out.flush()
+            try { out.fd.sync() } catch (_: Exception) {}
+        }
+        if (file.length() != bytes.size.toLong()) {
+            throw IllegalStateException(
+                "Save incomplete: only ${file.length()} of ${bytes.size} bytes written")
+        }
+    }
+
     /// Saves a JPG to Pictures/SP Docs Pro/<folder>/ so it shows in Gallery.
     /// Android 10+: MediaStore (no permission needed).
     /// Older Android: Pictures folder file + MediaScanner.
@@ -519,9 +588,14 @@ class MainActivity : FlutterFragmentActivity() {
             val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             val uri = contentResolver.insert(collection, values)
                 ?: throw IllegalStateException("Could not create Gallery entry")
-            contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-                ?: throw IllegalStateException("Could not write to Gallery")
+            try { writeBytesVerified(uri, bytes) } catch (e: Exception) {
+                try { contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+                throw e
+            }
             values.clear()
+            values.put(MediaStore.Images.Media.SIZE, bytes.size.toLong())
+            values.put(MediaStore.Images.Media.DATE_MODIFIED,
+                System.currentTimeMillis() / 1000)
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
             contentResolver.update(uri, values, null, null)
             return uri.toString()
@@ -531,7 +605,7 @@ class MainActivity : FlutterFragmentActivity() {
             val dir = File(base, "SP Docs Pro/$folder")
             if (!dir.exists()) dir.mkdirs()
             val file = File(dir, safeName)
-            FileOutputStream(file).use { it.write(bytes) }
+            writeFileVerified(file, bytes)
             MediaScannerConnection.scanFile(this, arrayOf(file.absolutePath), arrayOf("image/jpeg"), null)
             return file.absolutePath
         }
@@ -557,14 +631,16 @@ class MainActivity : FlutterFragmentActivity() {
                 ?: throw IllegalStateException(
                     "Could not create file in Downloads/SP Docs Pro")
             try {
-                contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-                    ?: throw IllegalStateException(
-                        "Could not write to Downloads/SP Docs Pro")
+                writeBytesVerified(uri, bytes)
             } catch (e: Exception) {
                 try { contentResolver.delete(uri, null, null) } catch (_: Exception) {}
                 throw e
             }
             values.clear()
+            // SIZE + DATE_MODIFIED: bina inke Files/Downloads 0 B dikhata tha
+            values.put(MediaStore.Downloads.SIZE, bytes.size.toLong())
+            values.put(MediaStore.Downloads.DATE_MODIFIED,
+                System.currentTimeMillis() / 1000)
             values.put(MediaStore.Downloads.IS_PENDING, 0)
             contentResolver.update(uri, values, null, null)
             return uri.toString()
@@ -585,7 +661,7 @@ class MainActivity : FlutterFragmentActivity() {
                 val ext = if (dot > 0) name.substring(dot) else ""
                 file = File(dir, "$stem ($n)$ext"); n++
             }
-            FileOutputStream(file).use { it.write(bytes) }
+            writeFileVerified(file, bytes)
             MediaScannerConnection.scanFile(
                 this, arrayOf(file.absolutePath), arrayOf(mime), null)
             return file.absolutePath

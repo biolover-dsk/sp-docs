@@ -48,6 +48,7 @@ Future<bool> requestStoragePermission() async {
 /// Saves [bytes] as Downloads/SP Docs Pro/[name]. Returns the saved
 /// location (content URI or path). Throws with the actual cause.
 Future<String> saveBytesToDownloads(String name, Uint8List bytes) async {
+  if (bytes.isEmpty) throw 'Nothing to save (0 bytes)';
   final uri = await _channel.invokeMethod<String>('saveFile', {
     'bytes': bytes,
     'name': name,
@@ -67,6 +68,7 @@ Future<String> saveFileToDownloads(File file) async {
 /// Writes [bytes] to a location picked with the SAF save picker.
 /// [pickedPath] may be a content:// URI (Android) or a file path.
 Future<void> writeToPickedLocation(String pickedPath, Uint8List bytes) async {
+  if (bytes.isEmpty) throw 'Nothing to save (0 bytes)';
   if (pickedPath.startsWith('content://')) {
     final ok = await _channel.invokeMethod<bool>('writeToUri', {
       'uri': pickedPath,
@@ -83,6 +85,9 @@ Future<void> writeToPickedLocation(String pickedPath, Uint8List bytes) async {
 /// UnimplementedError on Android, so NEVER use it; use this instead.
 /// Returns the saved content:// URI, or null when the user cancels.
 Future<String?> saveBytesViaPicker(String name, Uint8List bytes) async {
+  // SAF picker pehle 0 B file bana deta hai: khaali bytes par picker
+  // kholo hi mat, warna Downloads me 0 B file reh jayegi.
+  if (bytes.isEmpty) throw 'Nothing to save (0 bytes)';
   try {
     return await _channel.invokeMethod<String>('createDocument', {
       'bytes': bytes,
