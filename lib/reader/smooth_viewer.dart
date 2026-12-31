@@ -55,6 +55,15 @@ class SmoothPdfViewer extends StatefulWidget {
   /// Called with the 0-based page whenever the visible page changes.
   final ValueChanged<int>? onPageChanged;
 
+  /// One-screen read+edit: overlay (ink / photos / notes, in page
+  /// fractions) drawn on the same PdfViewer page. Entering edit mode
+  /// never re-renders the page raster.
+  final Widget Function(int page, Size pageSize)? pageOverlayBuilder;
+
+  /// False while a pen tool / photo is being manipulated, so the
+  /// viewer itself cannot move under the finger.
+  final bool interactionEnabled;
+
   const SmoothPdfViewer({
     super.key,
     required this.bytes,
@@ -63,6 +72,8 @@ class SmoothPdfViewer extends StatefulWidget {
     this.initialPage = 0,
     this.colorMode = SmoothColorMode.light,
     this.onPageChanged,
+    this.pageOverlayBuilder,
+    this.interactionEnabled = true,
   });
 
   @override
@@ -84,12 +95,37 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
   // so the page never drifts left-right under a single scrolling finger.
   final Set<int> _pointers = {};
   bool _twoFinger = false;
+  // FingerGuard: horizontal translation locked at the value it had
+  // when the first finger went down; only a two-finger gesture may
+  // change it. One finger therefore scrolls straight up/down.
+  double? _lockedTx;
+  Matrix4? _pendingMatrix; // restore after a structural reload
+
+  Matrix4? captureMatrix() =>
+      _controller.isReady ? _controller.value.clone() : null;
+
+  void restoreMatrix(Matrix4? matrix) {
+    if (matrix == null) return;
+    if (_controller.isReady) {
+      _controller.goTo(matrix, duration: Duration.zero);
+    } else {
+      _pendingMatrix = matrix;
+    }
+  }
 
   void _pointerChanged(PointerEvent e, bool down) {
     if (down) {
+      if (_pointers.isEmpty && _controller.isReady) {
+        _lockedTx = _controller.value.getTranslation().x;
+      }
       _pointers.add(e.pointer);
     } else {
       _pointers.remove(e.pointer);
+      if (_pointers.length == 1 && _controller.isReady) {
+        // Two fingers -> one: lock horizontal where it is now.
+        _lockedTx = _controller.value.getTranslation().x;
+      }
+      if (_pointers.isEmpty) _lockedTx = null;
     }
     final two = _pointers.length >= 2;
     if (two != _twoFinger && mounted) setState(() => _twoFinger = two);
@@ -219,6 +255,27 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
               // Vertical-only pan for one finger; free pan (left/right
               // too) only during a two-finger gesture.
               panAxis: _twoFinger ? PanAxis.free : PanAxis.vertical,
+              panEnabled: widget.interactionEnabled,
+              scaleEnabled: widget.interactionEnabled,
+              // FingerGuard at matrix level (belt and braces with
+              // panAxis): one finger cannot move the page sideways.
+              normalizeMatrix: (matrix, viewSize, layout, controller) {
+                var m = matrix;
+                if (!_twoFinger && _lockedTx != null) {
+                  m = m.clone()..setEntry(0, 3, _lockedTx!);
+                } else if (_twoFinger) {
+                  _lockedTx = m.getTranslation().x;
+                }
+                return controller?.makeMatrixInSafeRange(m) ?? m;
+              },
+              pageOverlaysBuilder: widget.pageOverlayBuilder == null
+                  ? null
+                  : (context, pageRect, page) => [
+                        Positioned.fill(
+                          child: widget.pageOverlayBuilder!(
+                              page.pageNumber - 1, pageRect.size),
+                        ),
+                      ],
               backgroundColor: smoothBackground(widget.colorMode),
               // Cache caps: bounded memory on big PDFs (no OOM kill).
               maxImageBytesCachedOnMemory: 80 * 1024 * 1024, // 80 MB
@@ -229,7 +286,11 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
               calculateInitialPageNumber: (document, controller) =>
                   widget.initialPage + 1,
               onViewerReady: (document, controller) {
-                if (_pendingPage >= 0) {
+                if (_pendingMatrix != null) {
+                  final m = _pendingMatrix;
+                  _pendingMatrix = null;
+                  controller.goTo(m, duration: Duration.zero);
+                } else if (_pendingPage >= 0) {
                   final p = _pendingPage;
                   _pendingPage = -1;
                   controller.goToPage(pageNumber: p + 1);

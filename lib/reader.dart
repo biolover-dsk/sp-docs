@@ -39,6 +39,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:image/image.dart' as img;
@@ -574,6 +575,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
       ValueNotifier<_Stroke?>(null);
   final ValueNotifier<int> _liveTick = ValueNotifier<int>(0);
   bool _exitingToReading = false;
+  // One-screen read+edit: edit mode overlays ink/photos on the same
+  // PdfViewer; it is NOT a different layout/renderer any more.
+  bool _editMode = false;
+  bool _structuralBusy = false;
   int _erasePage = 0;
   int? _inkPointer; // active drawing finger; others are ignored
   _OverlayImage? _selectedImage;
@@ -786,6 +791,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _splitA = 0;
       _splitB = pages.length > 1 ? 1 : 0;
       _edited = false;
+      _editMode = false;
       _tool = _Tool.none;
       _layout = _LayoutMode.smooth; // every PDF opens in smooth viewer
       _singleFromScroll = false;
@@ -1974,12 +1980,65 @@ class _ReaderScreenState extends State<ReaderScreen> {
   /// Claude Part 1: pdfrx smooth viewer is the default reading surface.
   /// Editing features (pen, add page/photo, rotate, crop) live in the
   /// old reader; switching to them keeps every feature working.
+  /// Overlay for one page of the smooth viewer, in page fractions:
+  /// ink, placed photos and note pins. Same widgets/coordinate system
+  /// as the old edit reader, but drawn on the live PdfViewer page, so
+  /// entering edit mode is instant (no raster re-render at all).
+  Widget _smoothPageOverlay(int index, Size size) {
+    if (index < 0 || index >= _pageCount) return const SizedBox.shrink();
+    final w = size.width, h = size.height;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        IgnorePointer(
+          child: CustomPaint(
+            painter: _StrokePainter(
+              strokes: _strokes.isEmpty
+                  ? const []
+                  : _strokes.where((s) => s.page == index).toList(),
+              livePage: index,
+              liveListenable: _liveStrokeNotifier,
+              liveTick: _liveTick,
+            ),
+          ),
+        ),
+        if (_images.isNotEmpty) ..._overlayImageWidgets(index, w, h),
+        if (_notes.isNotEmpty) ..._notePins(index, w, h),
+        if (_tool != _Tool.none)
+          Positioned.fill(
+            child: Listener(
+              behavior: HitTestBehavior.opaque,
+              onPointerDown: (d) {
+                if (_inkPointer != null) return;
+                _inkPointer = d.pointer;
+                if (_tool == _Tool.sticky) {
+                  _addStickyNote(
+                      index, d.localPosition.dx / w, d.localPosition.dy / h);
+                } else {
+                  _panStart(index, d.localPosition, w, h);
+                }
+              },
+              onPointerMove: (d) {
+                if (d.pointer != _inkPointer) return;
+                if (_tool != _Tool.sticky) _panUpdate(d.localPosition, w, h);
+              },
+              onPointerUp: (d) {
+                if (d.pointer != _inkPointer) return;
+                _inkPointer = null;
+                if (_tool != _Tool.sticky) _panEnd();
+              },
+              onPointerCancel: (d) {
+                if (d.pointer != _inkPointer) return;
+                _inkPointer = null;
+                if (_tool != _Tool.sticky) _panEnd();
+              },
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _smoothView() {
-    // After edits (inserted/rotated/cropped pages, photos) the working
-    // bytes no longer match what is shown, so use the edit reader.
-    if (_edited || _tool != _Tool.none || _selectedImage != null) {
-      return _continuousList();
-    }
     return SmoothPdfViewer(
       key: _smoothKey,
       bytes: _bytes!,
@@ -1998,59 +2057,48 @@ class _ReaderScreenState extends State<ReaderScreen> {
           _persistPosition();
         }
       },
+      pageOverlayBuilder: _smoothPageOverlay,
+      interactionEnabled: _tool == _Tool.none && _selectedImage == null,
     );
   }
 
-  /// Move to the edit-capable reader at the current page.
-  /// Single-page mode (not the continuous list): only the current page
-  /// renders, so entering edit is instant instead of rasterising a
-  /// whole scroll list of pages at once (the old edit-section lag).
+  /// Enter edit mode on the SAME screen/viewer: only the toolbars and
+  /// overlay change, the page is never re-rendered. Instant.
   void _useEditLayout() {
-    if (_layout == _LayoutMode.smooth) {
-      final ref = _pageCount > 0 ? _pages[_current] : null;
-      if (ref?.orig != null) _raster(ref!.orig!, 36); // instant placeholder
-      setState(() {
-        _layout = _LayoutMode.single;
-        _singleFromScroll = true; // back / book returns to reading
-        _pageZoomed = false;
-      });
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _pageCtrl.hasClients) {
-          _pageCtrl.jumpToPage(_current);
-        }
-      });
-    }
-  }
-
-  /// Book button: leave the edit section and go back to the smooth
-  /// reading viewer at the same page. Unsaved edits are burned into
-  /// the working copy first, so nothing drawn is lost on the way out
-  /// (Save in Original / Copy still works afterwards as before).
-  Future<void> _exitToReading() async {
-    if (_exitingToReading || _bytes == null) return;
-    final page = _current;
-    setState(() {
-      _tool = _Tool.none;
-      _selectedImage = null;
-    });
-    if (!_edited) {
-      setState(() {
-        _layout = _LayoutMode.smooth;
-        _singleFromScroll = false;
-        _pageZoomed = false;
-      });
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _jumpTo(page, animate: false);
-      });
+    if (_layout != _LayoutMode.smooth) {
+      // Other layouts keep their own edit surface; book returns here.
+      setState(() => _editMode = true);
       return;
     }
-    _exitingToReading = true;
+    if (!_editMode) setState(() => _editMode = true);
+  }
+
+  /// Book button: leave edit mode, keep reading on the same viewer at
+  /// the same page and zoom. Nothing reloads; drawn overlays stay
+  /// visible and the edited flag stays for Save.
+  Future<void> _exitToReading() async {
+    if (_exitingToReading) return;
+    setState(() {
+      _editMode = false;
+      _tool = _Tool.none;
+      _selectedImage = null;
+      _layout = _LayoutMode.smooth;
+      _singleFromScroll = false;
+      _pageZoomed = false;
+    });
+  }
+
+  /// Structural edits (insert / rotate / crop) change the document
+  /// itself: burn them in a background isolate, then reload the same
+  /// viewer at the same page (matrix restored when possible).
+  Future<void> _reloadAfterStructural(int showPage) async {
+    if (!_editMode || _structuralBusy || _bytes == null) return;
+    _structuralBusy = true;
+    final matrix = _smoothKey.currentState?.captureMatrix();
+    final savedBookmarks = List<_Bookmark>.of(_bookmarks);
     setState(() => _loading = true);
     try {
-      final savedBookmarks = List<_Bookmark>.of(_bookmarks);
-      final bytes = await _buildEditedBytes();
-      // Edits are burned in now: drop persisted annotations so they
-      // are not drawn twice after reload; keep bookmarks.
+      final bytes = await _buildEditedBytes(); // compute() isolate
       try {
         final prefs = await SharedPreferences.getInstance();
         await prefs.remove('reader_ann_$_fileKey');
@@ -2061,14 +2109,20 @@ class _ReaderScreenState extends State<ReaderScreen> {
         _bookmarks
           ..clear()
           ..addAll(savedBookmarks);
+        _editMode = true;
         _layout = _LayoutMode.smooth;
-        _singleFromScroll = false;
-        _current = page.clamp(0, _pageCount - 1);
+        _current = showPage.clamp(0, _pageCount - 1);
       });
       _persistAnnotations();
       _persistPosition();
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _jumpTo(_current, animate: false);
+        if (!mounted) return;
+        final state = _smoothKey.currentState;
+        if (matrix != null) {
+          state?.restoreMatrix(matrix);
+        } else {
+          state?.goToPage(_current);
+        }
       });
     } catch (e) {
       if (mounted) {
@@ -2076,7 +2130,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         await showError(context, e);
       }
     } finally {
-      _exitingToReading = false;
+      _structuralBusy = false;
     }
   }
 
@@ -2177,6 +2231,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _persistAnnotations();
       showActionFeedback(context, FeedbackKind.add,
           message: 'Blank page added');
+      await _reloadAfterStructural(afterPage + 1);
     } else {
       final picked =
           await ImagePicker().pickImage(source: ImageSource.gallery);
@@ -2193,6 +2248,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         showActionFeedback(context, FeedbackKind.image,
             message: 'Photo page added');
       }
+      await _reloadAfterStructural(afterPage + 1);
     }
   }
 
@@ -2378,6 +2434,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     });
     showActionFeedback(context, FeedbackKind.rotate,
         message: 'Page ${_current + 1} rotated 90°', big: false);
+    _reloadAfterStructural(_current);
   }
 
   Future<void> _cropPageDialog() async {
@@ -2461,6 +2518,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       showActionFeedback(context, FeedbackKind.edit,
           message: applyAll ? 'Cropped all pages' : 'Page cropped',
           big: false);
+      _reloadAfterStructural(_current);
     }
   }
 
@@ -2681,10 +2739,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   },
                 ),
                 IconButton(
-                  tooltip: 'Done annotating',
-                  icon: const Icon(Icons.check_circle,
+                  tooltip: 'Add page after this page',
+                  icon: const Icon(Icons.note_add_outlined),
+                  onPressed: () => _insertPageMenu(_current),
+                ),
+                IconButton(
+                  tooltip: 'Done — back to reading',
+                  icon: const Icon(Icons.menu_book,
                       color: Color(0xFF00B4A2)),
-                  onPressed: () => setState(() => _tool = _Tool.none),
+                  onPressed: _exitToReading,
                 ),
               ],
             ),
@@ -4140,159 +4203,38 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
   }
 
-  Future<Uint8List> _buildEditedBytes() async {
-    final src = _doc;
-    final out = PdfDocument();
-    for (var i = 0; i < _pageCount; i++) {
-      final ref = _pages[i];
-      final cs = ref.croppedSize;
-      final section = out.sections!.add();
-      section.pageSettings.size = cs;
-      section.pageSettings.margins.all = 0;
-      final page = section.pages.add();
-      final g = page.graphics;
-
-      if (ref.orig != null && src != null) {
-        final srcPage = src.pages[ref.orig!];
-        g.drawPdfTemplate(
-          srcPage.createTemplate(),
-          Offset(-ref.cropL * ref.size.width,
-              -ref.cropT * ref.size.height),
-          ref.size,
-        );
-      } else if (ref.photo != null) {
-        // Gallery photo page, auto-fit (contain) on the page size.
-        g.drawRectangle(
-          brush: PdfSolidBrush(PdfColor(255, 255, 255)),
-          bounds: Rect.fromLTWH(0, 0, cs.width, cs.height),
-        );
-        final decoded = img.decodeImage(ref.photo!);
-        var w = cs.width, h = cs.height;
-        if (decoded != null && decoded.width > 0 && decoded.height > 0) {
-          final scale = math.min(
-              cs.width / decoded.width, cs.height / decoded.height);
-          w = decoded.width * scale;
-          h = decoded.height * scale;
-        }
-        g.drawImage(PdfBitmap(ref.photo!),
-            Rect.fromLTWH((cs.width - w) / 2, (cs.height - h) / 2, w, h));
-      }
-      // Blank pages need nothing drawn.
-
-      // Overlay photos on this page.
-      for (final im in _images.where((e) => e.page == i)) {
-        final topLeft = _toOut(ref, Offset(im.x, im.y));
-        final bottomRight =
-            _toOut(ref, Offset(im.x + im.w, im.y + im.h));
-        g.drawImage(
-          PdfBitmap(_prepareOverlayBytes(im)),
-          Rect.fromLTWH(topLeft.dx, topLeft.dy,
-              bottomRight.dx - topLeft.dx, bottomRight.dy - topLeft.dy),
-        );
-      }
-
-      // Drawn annotations, scaled to the output page.
-      for (final s in _strokes.where((e) => e.page == i)) {
-        _burnStroke(g, ref, s);
-      }
-
-      // Sticky notes become a small yellow box with the text.
-      for (final n in _notes.where((e) => e.page == i)) {
-        final at = _toOut(ref, Offset(n.x, n.y));
-        final boxW = math.min(180.0, cs.width - at.dx - 6);
-        if (boxW < 60) continue;
-        g.drawRectangle(
-          brush: PdfSolidBrush(PdfColor(255, 241, 168)),
-          pen: PdfPen(PdfColor(214, 178, 0), width: 0.8),
-          bounds: Rect.fromLTWH(at.dx, at.dy, boxW, 54),
-        );
-        g.drawString(
-          n.text,
-          PdfStandardFont(PdfFontFamily.helvetica, 9),
-          brush: PdfSolidBrush(PdfColor(80, 64, 0)),
-          bounds: Rect.fromLTWH(at.dx + 5, at.dy + 4, boxW - 10, 46),
-        );
-      }
-
-      page.rotation = switch (ref.rotation % 360) {
-        90 => PdfPageRotateAngle.rotateAngle90,
-        180 => PdfPageRotateAngle.rotateAngle180,
-        270 => PdfPageRotateAngle.rotateAngle270,
-        _ => PdfPageRotateAngle.rotateAngle0,
+  /// Serialised job for the background isolate (compute): burning
+  /// 90-1000 pages must never block the UI thread.
+  Map<String, dynamic> _editedJob() => {
+        'src': _bytes,
+        'watermark': AppSettings.watermarkOn.value,
+        'pages': [
+          for (final r in _pages)
+            {
+              'orig': r.orig,
+              'photo': r.photo,
+              'w': r.size.width,
+              'h': r.size.height,
+              'rotation': r.rotation,
+              'crop': [r.cropL, r.cropT, r.cropR, r.cropB],
+            }
+        ],
+        'strokes': [for (final s in _strokes) s.toJson()],
+        'notes': [for (final n in _notes) n.toJson()],
+        'images': [
+          for (final im in _images)
+            {
+              'page': im.page,
+              'bytes': im.bytes,
+              'x': im.x, 'y': im.y, 'w': im.w, 'h': im.h,
+              'rotation': im.rotation,
+              'crop': [im.cropL, im.cropT, im.cropR, im.cropB],
+            }
+        ],
       };
-    }
 
-    if (AppSettings.watermarkOn.value) await addWatermark(out);
-    final bytes = Uint8List.fromList(await out.save());
-    out.dispose();
-    return bytes;
-  }
-
-  void _burnStroke(PdfGraphics g, _PageRef ref, _Stroke s) {
-    if (s.pts.length < 2) return;
-    final cs = ref.croppedSize;
-    final pts = s.pts.map((p) => _toOut(ref, p)).toList();
-    final widthPt = math.max(0.6, s.width * cs.width);
-    final translucent =
-        s.tool == _Tool.highlighter || s.tool == _Tool.highlight;
-    if (translucent) g.setTransparency(0.38);
-    try {
-      switch (s.tool) {
-        case _Tool.pen:
-        case _Tool.highlighter:
-          final pen = PdfPen(_pdfColor(s.color), width: widthPt);
-          for (var i = 1; i < pts.length; i++) {
-            g.drawLine(pen, pts[i - 1], pts[i]);
-          }
-          break;
-        case _Tool.line:
-        case _Tool.underline:
-        case _Tool.strikethrough:
-          g.drawLine(
-              PdfPen(_pdfColor(s.color), width: widthPt), pts[0], pts[1]);
-          break;
-        case _Tool.arrow:
-          final pen = PdfPen(_pdfColor(s.color), width: widthPt);
-          g.drawLine(pen, pts[0], pts[1]);
-          final angle = math.atan2(
-              pts[1].dy - pts[0].dy, pts[1].dx - pts[0].dx);
-          const head = 12.0;
-          for (final spread in [2.65, -2.65]) {
-            g.drawLine(
-              pen,
-              pts[1],
-              Offset(pts[1].dx + head * math.cos(angle + spread),
-                  pts[1].dy + head * math.sin(angle + spread)),
-            );
-          }
-          break;
-        case _Tool.rect:
-          g.drawRectangle(
-            pen: PdfPen(_pdfColor(s.color), width: widthPt),
-            bounds: Rect.fromPoints(pts[0], pts[1]),
-          );
-          break;
-        case _Tool.highlight:
-          g.drawRectangle(
-            brush: PdfSolidBrush(_pdfColor(s.color)),
-            bounds: Rect.fromPoints(pts[0], pts[1]),
-          );
-          break;
-        case _Tool.circle:
-          g.drawEllipse(
-            Rect.fromPoints(pts[0], pts[1]),
-            pen: PdfPen(_pdfColor(s.color), width: widthPt),
-          );
-          break;
-        case _Tool.none:
-        case _Tool.eraser:
-        case _Tool.sticky:
-          break;
-      }
-    } finally {
-      if (translucent) g.setTransparency(1);
-    }
-  }
+  Future<Uint8List> _buildEditedBytes() =>
+      compute(_buildEditedJob, _editedJob());
 
   // ----- save flows -----
 
@@ -4474,7 +4416,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           title: Text(_name, maxLines: 1, overflow: TextOverflow.ellipsis),
           actions: [
             if (hasDoc) ...[
-              if (_layout != _LayoutMode.smooth)
+              if (_editMode || _layout != _LayoutMode.smooth)
                 IconButton(
                   tooltip: 'Back to reading',
                   icon: const Icon(Icons.menu_book),
@@ -4653,7 +4595,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                         ),
                       ),
                     if (_selectedImage != null) _selectedImageBar(),
-                    if (_tool != _Tool.none) _annotationBar(),
+                    if (_editMode || _tool != _Tool.none) _annotationBar(),
                     Container(
                       margin: const EdgeInsets.fromLTRB(12, 4, 12, 10),
                       padding: const EdgeInsets.symmetric(
@@ -4698,17 +4640,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
                           IconButton(
                             tooltip: 'Annotate',
                             icon: Icon(Icons.draw,
-                                color: _tool != _Tool.none
-                                    ? kPrimary
-                                    : null),
+                                color: _editMode ? kPrimary : null),
                             onPressed: () {
-                              if (_tool == _Tool.none) _useEditLayout();
-                              setState(() {
-                                _tool = _tool == _Tool.none
-                                    ? _Tool.pen
-                                    : _Tool.none;
-                                _selectedImage = null;
-                              });
+                              if (!_editMode) {
+                                _useEditLayout();
+                                setState(() {
+                                  _tool = _Tool.pen;
+                                  _selectedImage = null;
+                                });
+                              } else {
+                                _exitToReading();
+                              }
                             },
                           ),
                           IconButton(
@@ -4764,6 +4706,186 @@ class _ReaderScreenState extends State<ReaderScreen> {
       ),
     );
   }
+}
+
+
+// ---------------------------------------------------------------------------
+// Background job (compute isolate): burn edits into a new PDF.
+// Top-level + plain maps only, so it can run off the UI thread.
+// ---------------------------------------------------------------------------
+
+Future<Uint8List> _buildEditedJob(Map<String, dynamic> job) async {
+  final srcBytes = job['src'] as Uint8List?;
+  final src = srcBytes == null ? null : PdfDocument(inputBytes: srcBytes);
+  final out = PdfDocument();
+  final pages = (job['pages'] as List).cast<Map<String, dynamic>>();
+  final strokes = (job['strokes'] as List).cast<Map<String, dynamic>>();
+  final notes = (job['notes'] as List).cast<Map<String, dynamic>>();
+  final images = (job['images'] as List).cast<Map<String, dynamic>>();
+
+  PdfColor colorOf(int argb) => PdfColor(
+        (argb >> 16) & 0xFF, (argb >> 8) & 0xFF, argb & 0xFF);
+
+  for (var i = 0; i < pages.length; i++) {
+    final r = pages[i];
+    final size = Size((r['w'] as num).toDouble(), (r['h'] as num).toDouble());
+    final crop = (r['crop'] as List).cast<num>();
+    final cL = crop[0].toDouble(), cT = crop[1].toDouble();
+    final cR = crop[2].toDouble(), cB = crop[3].toDouble();
+    final cs = Size(size.width * (1 - cL - cR), size.height * (1 - cT - cB));
+    Offset toOut(double x, double y) => Offset(
+          (x - cL) / (1 - cL - cR) * cs.width,
+          (y - cT) / (1 - cT - cB) * cs.height,
+        );
+    final section = out.sections!.add();
+    section.pageSettings.size = cs;
+    section.pageSettings.margins.all = 0;
+    final page = section.pages.add();
+    final g = page.graphics;
+    final orig = r['orig'] as int?;
+    final photo = r['photo'] as Uint8List?;
+    if (orig != null && src != null) {
+      g.drawPdfTemplate(src.pages[orig].createTemplate(),
+          Offset(-cL * size.width, -cT * size.height), size);
+    } else if (photo != null) {
+      g.drawRectangle(
+          brush: PdfSolidBrush(PdfColor(255, 255, 255)),
+          bounds: Rect.fromLTWH(0, 0, cs.width, cs.height));
+      final decoded = img.decodeImage(photo);
+      var w = cs.width, h = cs.height;
+      if (decoded != null && decoded.width > 0 && decoded.height > 0) {
+        final scale =
+            math.min(cs.width / decoded.width, cs.height / decoded.height);
+        w = decoded.width * scale;
+        h = decoded.height * scale;
+      }
+      g.drawImage(PdfBitmap(photo),
+          Rect.fromLTWH((cs.width - w) / 2, (cs.height - h) / 2, w, h));
+    }
+    for (final im in images.where((e) => e['page'] == i)) {
+      var bytes = im['bytes'] as Uint8List;
+      try {
+        var decoded = img.decodeImage(bytes);
+        final ic = (im['crop'] as List).cast<num>();
+        if (decoded != null &&
+            ic.fold<double>(0, (a, b) => a + b.toDouble()) > 0.001) {
+          decoded = img.copyCrop(decoded,
+              x: (ic[0] * decoded.width).round(),
+              y: (ic[1] * decoded.height).round(),
+              width: ((1 - ic[0] - ic[2]) * decoded.width).round(),
+              height: ((1 - ic[1] - ic[3]) * decoded.height).round());
+        }
+        final rot = (im['rotation'] as num).toInt() % 360;
+        if (decoded != null && rot != 0) {
+          decoded = img.copyRotate(decoded, angle: rot);
+        }
+        if (decoded != null) {
+          bytes = Uint8List.fromList(img.encodeJpg(decoded, quality: 88));
+        }
+      } catch (_) {}
+      final x = (im['x'] as num).toDouble(), y = (im['y'] as num).toDouble();
+      final tl = toOut(x, y);
+      final br = toOut(x + (im['w'] as num).toDouble(),
+          y + (im['h'] as num).toDouble());
+      g.drawImage(PdfBitmap(bytes),
+          Rect.fromLTWH(tl.dx, tl.dy, br.dx - tl.dx, br.dy - tl.dy));
+    }
+    for (final s in strokes.where((e) => e['p'] == i)) {
+      final pts = ((s['pts'] as List))
+          .map((e) => toOut((e[0] as num).toDouble(), (e[1] as num).toDouble()))
+          .toList();
+      if (pts.length < 2) continue;
+      final tool = '${s['t']}';
+      final widthPt =
+          math.max(0.6, (s['w'] as num).toDouble() * cs.width);
+      final translucent = tool == 'highlighter' || tool == 'highlight';
+      if (translucent) g.setTransparency(0.38);
+      try {
+        final pen =
+            PdfPen(colorOf((s['c'] as num).toInt()), width: widthPt);
+        switch (tool) {
+          case 'pen':
+          case 'highlighter':
+            for (var k = 1; k < pts.length; k++) {
+              g.drawLine(pen, pts[k - 1], pts[k]);
+            }
+            break;
+          case 'line':
+          case 'underline':
+          case 'strikethrough':
+            g.drawLine(pen, pts[0], pts[1]);
+            break;
+          case 'arrow':
+            g.drawLine(pen, pts[0], pts[1]);
+            final angle =
+                math.atan2(pts[1].dy - pts[0].dy, pts[1].dx - pts[0].dx);
+            for (final spread in [2.65, -2.65]) {
+              g.drawLine(
+                  pen,
+                  pts[1],
+                  Offset(pts[1].dx + 12 * math.cos(angle + spread),
+                      pts[1].dy + 12 * math.sin(angle + spread)));
+            }
+            break;
+          case 'rect':
+            g.drawRectangle(pen: pen, bounds: Rect.fromPoints(pts[0], pts[1]));
+            break;
+          case 'highlight':
+            g.drawRectangle(
+                brush: PdfSolidBrush(colorOf((s['c'] as num).toInt())),
+                bounds: Rect.fromPoints(pts[0], pts[1]));
+            break;
+          case 'circle':
+            g.drawEllipse(Rect.fromPoints(pts[0], pts[1]), pen: pen);
+            break;
+        }
+      } finally {
+        if (translucent) g.setTransparency(1);
+      }
+    }
+    for (final n in notes.where((e) => e['p'] == i)) {
+      final at = toOut(
+          (n['x'] as num).toDouble(), (n['y'] as num).toDouble());
+      final boxW = math.min(180.0, cs.width - at.dx - 6);
+      if (boxW < 60) continue;
+      g.drawRectangle(
+          brush: PdfSolidBrush(PdfColor(255, 241, 168)),
+          pen: PdfPen(PdfColor(214, 178, 0), width: 0.8),
+          bounds: Rect.fromLTWH(at.dx, at.dy, boxW, 54));
+      g.drawString('${n['t']}',
+          PdfStandardFont(PdfFontFamily.helvetica, 9),
+          brush: PdfSolidBrush(PdfColor(80, 64, 0)),
+          bounds: Rect.fromLTWH(at.dx + 5, at.dy + 4, boxW - 10, 46));
+    }
+    page.rotation = switch ((r['rotation'] as num).toInt() % 360) {
+      90 => PdfPageRotateAngle.rotateAngle90,
+      180 => PdfPageRotateAngle.rotateAngle180,
+      270 => PdfPageRotateAngle.rotateAngle270,
+      _ => PdfPageRotateAngle.rotateAngle0,
+    };
+  }
+  if (job['watermark'] == true) {
+    for (var i = 0; i < out.pages.count; i++) {
+      final page = out.pages[i];
+      final g = page.graphics;
+      final size = page.getClientSize();
+      g.save();
+      g.translateTransform(size.width / 2, size.height / 2);
+      g.rotateTransform(-35);
+      g.setTransparency(0.12);
+      g.drawString(watermarkText,
+          PdfStandardFont(PdfFontFamily.helvetica, 42,
+              style: PdfFontStyle.bold),
+          brush: PdfSolidBrush(PdfColor(128, 128, 128)),
+          bounds: Rect.fromLTWH(-size.width / 2, -30, size.width, 60),
+          format: PdfStringFormat(alignment: PdfTextAlignment.center));
+      g.restore();
+    }
+  }
+  final bytes = Uint8List.fromList(await out.save());
+  out.dispose();
+  src?.dispose();
+  return bytes;
 }
 
 // ---------------------------------------------------------------------------
