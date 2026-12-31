@@ -2144,45 +2144,52 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final isPhoto = _cropImage != null;
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
       decoration: BoxDecoration(
         color: Colors.white, borderRadius: BorderRadius.circular(18),
         boxShadow: [BoxShadow(
             color: Colors.black.withValues(alpha: 0.12), blurRadius: 10)],
       ),
       child: Row(children: [
-        const Icon(Icons.crop, color: kPrimary),
-        const SizedBox(width: 6),
-        Expanded(
+        const Icon(Icons.crop, color: kPrimary, size: 20),
+        const SizedBox(width: 4),
+        Flexible(
           child: Text(
-            isPhoto ? 'Crop photo — dots andar kheecho'
-                : 'Crop page ${_current + 1} — dots andar kheecho',
+            isPhoto ? 'Crop photo' : 'Crop ${_current + 1}',
+            maxLines: 1, overflow: TextOverflow.ellipsis, softWrap: false,
             style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
           ),
         ),
         if (!isPhoto) ...[
           const Text('All', style: TextStyle(fontSize: 12)),
-          Switch(
-            value: _cropAll,
-            onChanged: (v) => setState(() => _cropAll = v),
+          Transform.scale(
+            scale: 0.8,
+            child: Switch(
+              value: _cropAll,
+              onChanged: (v) => setState(() => _cropAll = v),
+            ),
           ),
         ],
-        TextButton(
+        IconButton(
+          tooltip: 'Reset', visualDensity: VisualDensity.compact,
+          icon: const Icon(Icons.restart_alt, size: 20),
           onPressed: () => setState(
               () => _cropRect = const Rect.fromLTRB(0, 0, 1, 1)),
-          child: const Text('Reset'),
         ),
-        TextButton(
+        IconButton(
+          tooltip: 'Cancel', visualDensity: VisualDensity.compact,
+          icon: const Icon(Icons.close, size: 20),
           onPressed: () => setState(() {
             _cropMode = false;
             _cropImage = null;
           }),
-          child: const Text('Cancel'),
         ),
         FilledButton.icon(
-          style: FilledButton.styleFrom(minimumSize: const Size(90, 44)),
+          style: FilledButton.styleFrom(
+              minimumSize: const Size(76, 40),
+              padding: const EdgeInsets.symmetric(horizontal: 10)),
           onPressed: _applyCrop,
-          icon: const Icon(Icons.crop, size: 18),
+          icon: const Icon(Icons.crop, size: 16),
           label: const Text('Crop'),
         ),
       ]),
@@ -2717,6 +2724,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         _ViewMode.dark => SmoothColorMode.dark,
         _ViewMode.night => SmoothColorMode.dark,
       },
+      onAiTap: _aiSheet,
       onPageChanged: (page) {
         if (page != _current && mounted) {
           setState(() => _current = page);
@@ -5176,19 +5184,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 icon: const Icon(Icons.crop),
                 onPressed: _cropPageDialog,
               ),
-              IconButton(
-                  constraints:
-                      const BoxConstraints(minWidth: 38, minHeight: 48),
-                  padding: EdgeInsets.zero,
-                tooltip: 'AI study help',
-                icon: const Icon(Icons.auto_awesome),
-                onPressed: _aiSheet,
-              ),
               PopupMenuButton<String>(
                 tooltip: 'More',
                 padding: const EdgeInsets.symmetric(horizontal: 7),
                 onSelected: (v) {
                   switch (v) {
+                    case 'bookmark':
+                      _addBookmark();
+                      break;
                     case 'search':
                       _searchSheet();
                       break;
@@ -5213,6 +5216,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   }
                 },
                 itemBuilder: (_) => const [
+                  PopupMenuItem(
+                      value: 'bookmark',
+                      child: ListTile(
+                          leading: Icon(Icons.bookmark_border),
+                          title: Text('Bookmark this page'))),
                   PopupMenuItem(
                       value: 'search',
                       child: ListTile(
@@ -5406,14 +5414,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
                             },
                           ),
                           IconButton(
-                            tooltip: 'Bookmark this page',
-                            icon: Icon(
-                              _bookmarks.any((b) => b.page == _current)
-                                  ? Icons.bookmark
-                                  : Icons.bookmark_border,
-                              color: const Color(0xFFFFB703),
-                            ),
-                            onPressed: _addBookmark,
+                            tooltip: 'Add page after this page',
+                            icon: const Icon(Icons.note_add_outlined),
+                            onPressed: () => _insertPageMenu(_current),
                           ),
                           IconButton(
                             tooltip: _ttsPlaying
