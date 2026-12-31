@@ -389,7 +389,10 @@ class _PdfConvertToolState extends State<PdfConvertTool> {
         showActionFeedback(context, FeedbackKind.image,
             message: '${pages.length} images created');
         await Future<void>.delayed(const Duration(milliseconds: 600));
-        await Share.shareXFiles(files);
+        for (final f in files) {
+          if (!mounted) break;
+          await saveFileFlow(context, File(f.path));
+        }
         if (mounted) showActionFeedback(context, FeedbackKind.save);
       } else if (widget.mode == ConvertMode.longImage) {
         final pages = await renderPages(bytes!, 120);

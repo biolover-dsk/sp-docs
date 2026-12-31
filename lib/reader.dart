@@ -63,6 +63,7 @@ import 'settings.dart';
 import 'text_clean.dart';
 import 'theme.dart';
 import 'utils.dart';
+import 'smart_save.dart' show showSmartSaveSheet;
 
 // ---------------------------------------------------------------------------
 // Small shared helpers
@@ -5110,26 +5111,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Future<bool> _saveCopy() async {
     try {
       final bytes = await _buildEditedBytes();
-      final suggested = '${safeName(_baseName(_name))}-edited.pdf';
-      // Native SAF picker (getSaveLocation is unimplemented on Android).
-      final savedUri = await saveBytesViaPicker(suggested, bytes);
-      if (savedUri != null) {
-        if (mounted) {
-          setState(() => _edited = false);
-          showActionFeedback(context, FeedbackKind.save,
-              message: 'Copy saved');
-        }
-        return true;
-      }
-      // Picker cancelled: fall back to the app's normal save/share flow.
-      final dir = await getApplicationDocumentsDirectory();
-      final file = File('${dir.path}/$suggested');
-      await file.writeAsBytes(bytes, flush: true);
-      if (mounted) {
-        setState(() => _edited = false);
-        await saveFileFlow(context, file);
-      }
-      return true;
+      final suggested = '${safeName(_baseName(_name))}-edited';
+      if (!mounted) return false;
+      // Pehle poora Save & Share sheet (watermark/page size/WhatsApp/
+      // Telegram/Phone/Gallery/Private/Drive/App), seedha picker nahi.
+      final saved = await showSmartSaveSheet(context,
+          pdfBytes: bytes,
+          defaultName: suggested,
+          originalPath: _originalPath,
+          initialWatermark: false);
+      if (saved && mounted) setState(() => _edited = false);
+      return saved;
     } catch (e) {
       if (mounted) await showError(context, e);
       return false;

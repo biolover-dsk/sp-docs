@@ -77,6 +77,15 @@ Future<Uint8List> buildSmartPdfBytes(
   void Function(double progress, String status)? onProgress,
   bool Function()? isCancelled,
 }) async {
+  if (pdfBytes.isEmpty) throw 'Nothing to save (0 bytes)';
+  // No change maanga: original bytes hi do. Locked/encrypted PDF par
+  // PdfDocument kholne se "Something went wrong" aata tha.
+  if (pageSize == SmartPageSize.auto &&
+      !watermark &&
+      (password == null || password.isEmpty) &&
+      compressStrength == null) {
+    return pdfBytes;
+  }
   final target = _targetSize(pageSize);
   final rasterise = compressStrength != null && compressStrength > 30;
   final PdfDocument out;
@@ -1148,4 +1157,90 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
       ]),
     );
   }
+}
+
+
+/// Save & Share sheet for non-PDF files (docx/jpg/png/txt...): same
+/// destinations as the PDF sheet. Watermark/page-size are PDF-only.
+Future<bool> showGenericSaveSheet(BuildContext context, File file) async {
+  final name = file.path.split('/').last;
+  final bytes = await file.readAsBytes();
+  if (bytes.isEmpty) throw 'Nothing to save (0 bytes)';
+  if (!context.mounted) return false;
+  final choice = await showModalBottomSheet<String>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (ctx) => SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const Text('Save & Share',
+              style: TextStyle(fontSize: 19, fontWeight: FontWeight.w900)),
+          const SizedBox(height: 4),
+          Text('$name · ${formatFileSize(bytes.length)}',
+              style: const TextStyle(color: Colors.black54)),
+          const SizedBox(height: 14),
+          Wrap(spacing: 10, runSpacing: 10, children: [
+            for (final (label, icon) in [
+              ('WhatsApp', Icons.chat), ('Telegram', Icons.send),
+              ('Phone Storage', Icons.phone_android),
+              ('Gallery', Icons.photo_library),
+              ('Private Folder', Icons.lock),
+              ('Drive / More', Icons.cloud_upload),
+              ('Save in App', Icons.library_books),
+            ])
+              ActionChip(
+                avatar: Icon(icon, size: 18),
+                label: Text(label),
+                onPressed: () => Navigator.pop(ctx, label),
+              ),
+          ]),
+        ]),
+      ),
+    ),
+  );
+  if (choice == null || !context.mounted) return false;
+  final docs = await getApplicationDocumentsDirectory();
+  switch (choice) {
+    case 'WhatsApp':
+    case 'Telegram':
+      try {
+        final ok = await _shareChannel.invokeMethod<bool>('shareTo', {
+          'app': choice.toLowerCase(),
+          'paths': [file.path],
+          'mime': mimeForName(name),
+          'text': name,
+        });
+        if (ok != true) throw 'unavailable';
+      } catch (_) {
+        await Share.shareXFiles([XFile(file.path)], subject: name);
+      }
+    case 'Phone Storage':
+      await saveBytesToDownloads(name, bytes);
+    case 'Gallery':
+      if (name.toLowerCase().endsWith('.jpg') ||
+          name.toLowerCase().endsWith('.jpeg') ||
+          name.toLowerCase().endsWith('.png')) {
+        await _galleryChannel.invokeMethod<String>('saveImage',
+            {'bytes': bytes, 'name': name, 'folder': 'SP Docs Pro'});
+      } else {
+        await saveBytesToDownloads(name, bytes);
+      }
+    case 'Private Folder':
+      final dir = Directory('${docs.path}/private');
+      await dir.create(recursive: true);
+      await File('${dir.path}/$name').writeAsBytes(bytes, flush: true);
+    case 'Drive / More':
+      await Share.shareXFiles([XFile(file.path)], subject: name);
+    case 'Save in App':
+      final dir = Directory('${docs.path}/library');
+      await dir.create(recursive: true);
+      await File('${dir.path}/$name').writeAsBytes(bytes, flush: true);
+  }
+  if (context.mounted) {
+    showActionFeedback(context, FeedbackKind.save, message: 'Saved');
+  }
+  return true;
 }

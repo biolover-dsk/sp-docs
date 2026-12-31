@@ -10,6 +10,7 @@ import 'errors.dart';
 import 'phone_save.dart';
 import 'feedback.dart';
 import 'settings.dart';
+import 'smart_save.dart' show showSmartSaveSheet, showGenericSaveSheet;
 
 const watermarkText = 'SHUBHAM KUMAWAT';
 
@@ -130,66 +131,22 @@ Future<void> savePdf(BuildContext context, PdfDocument doc, String name) async {
   if (context.mounted) await saveFileFlow(context, file);
 }
 
-/// Save ke baad poochta hai: phone ke folder me save karo, share karo,
-/// ya sirf app me rakho. Folder picker phone ka apna hota hai.
+/// HAR save par pehle poora Save & Share sheet: watermark, page size,
+/// compress, password, WhatsApp/Telegram/Phone/Gallery/Private/Drive/App.
 Future<void> saveFileFlow(BuildContext context, File file) async {
   if (!context.mounted) return;
   final name = file.path.split('/').last;
-  final choice = await showModalBottomSheet<String>(
-    context: context,
-    shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-    builder: (ctx) => SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                    fontSize: 16, fontWeight: FontWeight.w800)),
-            const SizedBox(height: 4),
-            Text(
-                'Saved in the app. What next?',
-                style: const TextStyle(color: Colors.black54)),
-            const SizedBox(height: 14),
-            FilledButton.icon(
-              onPressed: () => Navigator.pop(ctx, 'folder'),
-              icon: const Icon(Icons.folder_open),
-              label: Text('Save to a phone folder'),
-            ),
-            const SizedBox(height: 10),
-            OutlinedButton.icon(
-              onPressed: () => Navigator.pop(ctx, 'share'),
-              icon: const Icon(Icons.share),
-              label: Text('Share'),
-            ),
-            const SizedBox(height: 10),
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, 'keep'),
-              child: Text('Keep in app only (see Recent)'),
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
-  if (!context.mounted) return;
   try {
-    if (choice == 'folder') {
-      final bytes = await file.readAsBytes();
-      // Native SAF picker (getSaveLocation is unimplemented on Android).
-      final saved = await saveBytesViaPicker(name, bytes);
-      if (saved == null) return; // picker cancelled
-      if (context.mounted) {
-        showActionFeedback(context, FeedbackKind.save,
-            message: 'Saved to phone');
-      }
-    } else if (choice == 'share') {
-      await Share.shareXFiles([XFile(file.path)]);
+    final bytes = await file.readAsBytes();
+    if (bytes.isEmpty) throw 'Nothing to save (0 bytes)';
+    if (!context.mounted) return;
+    if (name.toLowerCase().endsWith('.pdf')) {
+      await showSmartSaveSheet(context,
+          pdfBytes: bytes,
+          defaultName: name,
+          initialWatermark: false); // writePdf pehle hi laga chuka
+    } else {
+      await showGenericSaveSheet(context, file);
     }
   } catch (e) {
     if (context.mounted) await showError(context, e);

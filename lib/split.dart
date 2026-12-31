@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
@@ -288,7 +289,10 @@ class _SplitState extends State<Split> {
       if (files.isNotEmpty && mounted) {
         showActionFeedback(context, FeedbackKind.split);
         await Future<void>.delayed(const Duration(milliseconds: 650));
-        await Share.shareXFiles(files);
+        for (final f in files) {
+          if (!mounted) break;
+          await saveFileFlow(context, File(f.path));
+        }
         if (mounted) {
           showActionFeedback(context, FeedbackKind.save,
               message: '${files.length} file(s) saved');
