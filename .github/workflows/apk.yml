@@ -116,10 +116,18 @@ jobs:
                           t=t.replace('android {','android {\n    lint { checkReleaseBuilds false }',1)
                       p.write_text(t)
           EOF
+      - name: Verify Hindi font is bundled
+        run: |
+          test -f assets/fonts/NotoSansDevanagari.ttf
+          grep -q 'family: NotoSansDevanagari' pubspec.yaml
+          grep -q 'assets/fonts/NotoSansDevanagari.ttf' pubspec.yaml
+          ls -lh assets/fonts/
       - name: Get packages
         run: flutter pub get
       - name: Build APK (unsigned, apni key se sign hoga)
         run: flutter build apk --release --build-number=${{ github.run_number }} --no-shrink
+      - name: Verify Hindi font inside APK
+        run: unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -i NotoSansDevanagari
       - name: Sign with own key (alias shubham)
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE }}

@@ -38,3 +38,8 @@ flutter:
   assets:
     - assets/
     - assets/sounds/
+    - assets/fonts/
+  fonts:
+    - family: NotoSansDevanagari
+      fonts:
+        - asset: assets/fonts/NotoSansDevanagari.ttf

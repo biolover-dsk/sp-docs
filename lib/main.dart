@@ -29,6 +29,11 @@ class PdfToolsApp extends StatelessWidget {
       title: 'SP Docs',
       debugShowCheckedModeBanner: false,
       theme: appTheme,
+      // Hindi/Devanagari fallback for every screen, dialogs included.
+      builder: (context, child) => DefaultTextStyle.merge(
+        style: const TextStyle(fontFamilyFallback: kFontFallback),
+        child: child ?? const SizedBox.shrink(),
+      ),
       home: const LockGate(child: MainShell(tools: Home())),
     );
   }

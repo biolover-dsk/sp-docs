@@ -860,6 +860,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
       text = PdfTextExtractor(_doc!)
           .extractText(startPageIndex: orig, endPageIndex: orig);
     } catch (_) {}
+    // Some PDFs extract as replacement / private-use glyphs that render
+    // as boxes between Hindi letters; drop those, keep real Devanagari
+    // (shown with the bundled Noto Sans Devanagari fallback font).
+    text = text
+        .replaceAll('\uFFFD', '')
+        .replaceAll(RegExp(r'[\uE000-\uF8FF]'), '');
     _textCache[orig] = text;
     return text;
   }

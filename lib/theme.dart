@@ -8,8 +8,14 @@ const kPrimary = Color(0xFF066CFF);
 const kInk = Color(0xFF2D2440);
 const kMuted = Color(0xFF7A7390);
 
+/// Bundled Hindi font: Devanagari must never show as boxes/tofu,
+/// even where the phone font lacks conjuncts (extracted Hindi text,
+/// AI MCQ/summary, reflow, OCR results).
+const kFontFallback = <String>['NotoSansDevanagari'];
+
 final appTheme = ThemeData(
   useMaterial3: true,
+  fontFamilyFallback: kFontFallback,
   brightness: Brightness.light,
   colorScheme: const ColorScheme.light(
     primary: kPrimary,
@@ -24,6 +30,7 @@ final appTheme = ThemeData(
     foregroundColor: kInk,
     elevation: 0,
     titleTextStyle: TextStyle(
+      fontFamilyFallback: kFontFallback,
       color: kInk,
       fontSize: 21,
       fontWeight: FontWeight.w800,
@@ -41,7 +48,7 @@ final appTheme = ThemeData(
       foregroundColor: Colors.white,
       minimumSize: const Size.fromHeight(52),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+      textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, fontFamilyFallback: kFontFallback),
     ),
   ),
   outlinedButtonTheme: OutlinedButtonThemeData(
@@ -63,7 +70,7 @@ final appTheme = ThemeData(
   ),
   snackBarTheme: SnackBarThemeData(
     backgroundColor: const Color(0xFF3B2F5E),
-    contentTextStyle: const TextStyle(color: Colors.white),
+    contentTextStyle: const TextStyle(color: Colors.white, fontFamilyFallback: kFontFallback),
     behavior: SnackBarBehavior.floating,
     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
   ),
