@@ -79,6 +79,21 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
 
   String? _filePath;
   Object? _error;
+  // One finger = straight vertical scroll only. Horizontal pan is
+  // unlocked only while two fingers are down (pinch / two-finger drag),
+  // so the page never drifts left-right under a single scrolling finger.
+  final Set<int> _pointers = {};
+  bool _twoFinger = false;
+
+  void _pointerChanged(PointerEvent e, bool down) {
+    if (down) {
+      _pointers.add(e.pointer);
+    } else {
+      _pointers.remove(e.pointer);
+    }
+    final two = _pointers.length >= 2;
+    if (two != _twoFinger && mounted) setState(() => _twoFinger = two);
+  }
   int _pendingPage = -1; // go-to requested before the viewer was ready
 
   @override
@@ -189,13 +204,21 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
       children: [
         Positioned.fill(
           // pdfrx 2.4.8 has no pageImageColorFilter; filter the surface.
-          child: ColorFiltered(
+          child: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: (e) => _pointerChanged(e, true),
+            onPointerUp: (e) => _pointerChanged(e, false),
+            onPointerCancel: (e) => _pointerChanged(e, false),
+            child: ColorFiltered(
             colorFilter: smoothColorFilter(widget.colorMode),
             child: PdfViewer.file(
             path,
             controller: _controller,
             params: PdfViewerParams(
               margin: 8,
+              // Vertical-only pan for one finger; free pan (left/right
+              // too) only during a two-finger gesture.
+              panAxis: _twoFinger ? PanAxis.free : PanAxis.vertical,
               backgroundColor: smoothBackground(widget.colorMode),
               // Cache caps: bounded memory on big PDFs (no OOM kill).
               maxImageBytesCachedOnMemory: 80 * 1024 * 1024, // 80 MB
@@ -219,6 +242,7 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
                 }
                 widget.onPageChanged?.call(pageNumber - 1);
               },
+            ),
             ),
             ),
           ),

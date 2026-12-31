@@ -567,6 +567,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Color _inkColor = const Color(0xFF066CFF);
   double _inkSize = 6; // thickness 1-20 for pen/highlighter/shapes
   _Stroke? _liveStroke;
+  // Live ink repaints only the stroke layer (via this notifier), never
+  // the whole reader: setState per finger-move rebuilt the page image,
+  // toolbar and list on every event and made writing lag badly.
+  final ValueNotifier<_Stroke?> _liveStrokeNotifier =
+      ValueNotifier<_Stroke?>(null);
+  final ValueNotifier<int> _liveTick = ValueNotifier<int>(0);
+  bool _exitingToReading = false;
   int _erasePage = 0;
   int? _inkPointer; // active drawing finger; others are ignored
   _OverlayImage? _selectedImage;
@@ -661,6 +668,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
   @override
   void dispose() {
     _persistTimer?.cancel();
+    _liveStrokeNotifier.dispose();
+    _liveTick.dispose();
     _rasterCache.clear();
     _textCache.clear();
     _autoTimer?.cancel();
@@ -1041,8 +1050,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
   /// queue is idle, so visible pages always win.
   void _prefetchAround(int page) {
     final gen = ++_prefetchGen;
-    Future<void>.delayed(const Duration(milliseconds: 120), () async {
-      for (final d in [1, 2, -1, 3]) {
+    Future<void>.delayed(const Duration(milliseconds: 300), () async {
+      for (final d in [1, -1]) {
         if (!mounted || gen != _prefetchGen) return;
         final i = page + d;
         if (i < 0 || i >= _pageCount) continue;
@@ -1055,7 +1064,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           if (!mounted || gen != _prefetchGen) return;
         }
         if (_rasterRunning > 0) return;
-        await _raster(ref.orig!, d == 3 ? 48 : 140);
+        await _raster(ref.orig!, 72); // low-res only; sharp on arrival
       }
     });
   }
@@ -1239,7 +1248,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   // ----- one page (image + annotations + overlay images) -----
 
-  Widget _pageImage(_PageRef ref, {required bool thumb, double dpi = 140}) {
+  Widget _pageImage(_PageRef ref, {required bool thumb, double dpi = 110}) {
     Widget inner;
     if (ref.photo != null) {
       inner = Image.memory(ref.photo!,
@@ -1252,14 +1261,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
           future: _raster(ref.orig!, thumb ? 48 : dpi),
           // Low-res placeholder: shows instantly (usually prefetched /
           // cached) while the sharp render finishes, then swaps in.
-          placeholderFuture: thumb ? null : _raster(ref.orig!, 48),
+          placeholderFuture: thumb ? null : _raster(ref.orig!, 36),
           decodeWidth: thumb
               ? 240
               : (MediaQuery.of(context).size.width *
                       MediaQuery.of(context).devicePixelRatio *
                       (dpi / 140))
                   .round()
-                  .clamp(700, 1800));
+                  .clamp(600, 1400));
     }
     return ColorFiltered(colorFilter: _colorFilter, child: inner);
   }
@@ -1267,7 +1276,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   /// Full page stack at its natural aspect ratio, with crop applied as a
   /// window over the full page (so annotation coordinates stay stable).
   Widget _buildPage(int index,
-      {bool thumb = false, bool interactive = true, double dpi = 140}) {
+      {bool thumb = false, bool interactive = true, double dpi = 110}) {
     final ref = _pages[index];
     final pageStack = LayoutBuilder(
       builder: (ctx, cons) {
@@ -1280,12 +1289,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
             if (!thumb)
               CustomPaint(
                 painter: _StrokePainter(
-                  strokes: _strokes.where((s) => s.page == index).toList(),
-                  live: (_liveStroke?.page == index) ? _liveStroke : null,
+                  strokes: _strokes.isEmpty
+                      ? const []
+                      : _strokes.where((s) => s.page == index).toList(),
+                  livePage: index,
+                  liveListenable: _liveStrokeNotifier,
+                  liveTick: _liveTick,
                 ),
               ),
-            if (!thumb && interactive) ..._overlayImageWidgets(index, w, h),
-            if (!thumb && interactive) ..._notePins(index, w, h),
+            if (!thumb && interactive && _images.isNotEmpty)
+              ..._overlayImageWidgets(index, w, h),
+            if (!thumb && interactive && _notes.isNotEmpty) ..._notePins(index, w, h),
             if (!thumb && interactive && _tool != _Tool.none)
               Positioned.fill(
                 // Listener, not a pan GestureDetector: ink starts instantly
@@ -1531,9 +1545,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _Tool.underline || _Tool.strikethrough => (base * 0.7).clamp(0.001, 0.02),
       _ => base,
     };
-    setState(() {
-      _liveStroke = _Stroke(page, _tool, _inkColor.toARGB32(), width, [p]);
-    });
+    _liveStroke = _Stroke(page, _tool, _inkColor.toARGB32(), width, [p]);
+    _liveStrokeNotifier.value = _liveStroke;
+    _liveTick.value++;
   }
 
   void _panUpdate(Offset pos, double w, double h) {
@@ -1545,40 +1559,42 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
     final s = _liveStroke;
     if (s == null) return;
-    setState(() {
-      if (s.tool == _Tool.pen || s.tool == _Tool.highlighter) {
-        s.pts.add(p);
-      } else if (s.pts.length == 1) {
-        s.pts.add(p);
-      } else {
-        s.pts[1] = p; // shapes / lines: start + current end
-      }
-    });
+    if (s.tool == _Tool.pen || s.tool == _Tool.highlighter) {
+      // Skip near-duplicate points: fewer points = faster paint/save.
+      if ((s.pts.last - p).distance < 0.0015) return;
+      s.pts.add(p);
+    } else if (s.pts.length == 1) {
+      s.pts.add(p);
+    } else {
+      s.pts[1] = p; // shapes / lines: start + current end
+    }
+    _liveTick.value++; // repaint ink layer only
   }
 
   void _panEnd() {
     final s = _liveStroke;
     if (s == null) return;
-    setState(() {
-      _liveStroke = null;
-      if (s.pts.length > 1) {
-        _strokes.add(s);
-        _markEdited();
-      }
-    });
+    _liveStroke = null;
+    _liveStrokeNotifier.value = null;
+    _liveTick.value++;
+    if (s.pts.length > 1) {
+      _strokes.add(s);
+      _markEdited();
+      if (mounted) setState(() {}); // show finished stroke once
+    }
     _persistAnnotations();
     showActionFeedback(context, FeedbackKind.annotate, big: false);
   }
 
   void _eraseAt(int page, Offset p) {
     final before = _strokes.length;
-    setState(() {
-      _strokes.removeWhere((s) =>
-          s.page == page &&
-          s.pts.any((q) => (q - p).distance < 0.035));
-      if (_strokes.length != before) _markEdited();
-    });
-    if (_strokes.length != before) _persistAnnotations();
+    _strokes.removeWhere(
+        (s) => s.page == page && s.pts.any((q) => (q - p).distance < 0.035));
+    if (_strokes.length != before) {
+      _markEdited();
+      if (mounted) setState(() {});
+      _persistAnnotations();
+    }
   }
 
   // ----- layouts -----
@@ -1666,7 +1682,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final inset = _pageInset;
     return ListView.builder(
       controller: _scrollCtrl,
-      cacheExtent: 900, // pre-build next page (placeholder) for smooth scroll
+      cacheExtent: 420, // ~half a page ahead only: less render/memory load
       // Pen active or a page zoomed in: list cannot scroll, so only the
       // ink / the zoomed page pan moves.
       physics: (drawing || _listZoomed)
@@ -1986,12 +2002,81 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   /// Move to the edit-capable reader at the current page.
+  /// Single-page mode (not the continuous list): only the current page
+  /// renders, so entering edit is instant instead of rasterising a
+  /// whole scroll list of pages at once (the old edit-section lag).
   void _useEditLayout() {
     if (_layout == _LayoutMode.smooth) {
-      setState(() => _layout = _LayoutMode.continuous);
+      final ref = _pageCount > 0 ? _pages[_current] : null;
+      if (ref?.orig != null) _raster(ref!.orig!, 36); // instant placeholder
+      setState(() {
+        _layout = _LayoutMode.single;
+        _singleFromScroll = true; // back / book returns to reading
+        _pageZoomed = false;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _pageCtrl.hasClients) {
+          _pageCtrl.jumpToPage(_current);
+        }
+      });
+    }
+  }
+
+  /// Book button: leave the edit section and go back to the smooth
+  /// reading viewer at the same page. Unsaved edits are burned into
+  /// the working copy first, so nothing drawn is lost on the way out
+  /// (Save in Original / Copy still works afterwards as before).
+  Future<void> _exitToReading() async {
+    if (_exitingToReading || _bytes == null) return;
+    final page = _current;
+    setState(() {
+      _tool = _Tool.none;
+      _selectedImage = null;
+    });
+    if (!_edited) {
+      setState(() {
+        _layout = _LayoutMode.smooth;
+        _singleFromScroll = false;
+        _pageZoomed = false;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _jumpTo(page, animate: false);
+      });
+      return;
+    }
+    _exitingToReading = true;
+    setState(() => _loading = true);
+    try {
+      final savedBookmarks = List<_Bookmark>.of(_bookmarks);
+      final bytes = await _buildEditedBytes();
+      // Edits are burned in now: drop persisted annotations so they
+      // are not drawn twice after reload; keep bookmarks.
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove('reader_ann_$_fileKey');
+      } catch (_) {}
+      await _load(bytes, _name);
+      if (!mounted) return;
+      setState(() {
+        _bookmarks
+          ..clear()
+          ..addAll(savedBookmarks);
+        _layout = _LayoutMode.smooth;
+        _singleFromScroll = false;
+        _current = page.clamp(0, _pageCount - 1);
+      });
+      _persistAnnotations();
+      _persistPosition();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _jumpTo(_current, animate: false);
       });
+    } catch (e) {
+      if (mounted) {
+        setState(() => _loading = false);
+        await showError(context, e);
+      }
+    } finally {
+      _exitingToReading = false;
     }
   }
 
@@ -2604,11 +2689,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
               ],
             ),
           ),
-          Row(
+          StatefulBuilder(
+            builder: (ctx, setLocal) => Row(
             children: [
               for (final c in _palette)
                 GestureDetector(
-                  onTap: () => setState(() => _inkColor = c),
+                  onTap: () => setLocal(() => _inkColor = c),
                   child: Container(
                     margin: const EdgeInsets.only(right: 8),
                     width: 28,
@@ -2634,7 +2720,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   max: 20,
                   divisions: 19,
                   label: '${_inkSize.round()}',
-                  onChanged: (v) => setState(() => _inkSize = v),
+                  onChanged: (v) => setLocal(() => _inkSize = v),
                 ),
               ),
               Text('${_inkSize.round()}',
@@ -2663,6 +2749,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 ),
               ),
             ],
+            ),
           ),
         ],
       ),
@@ -4315,14 +4402,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     // Single-page mode was opened by tapping a page in the scroll list:
     // back first returns to continuous scroll at the current page.
     if (_singleFromScroll) {
-      setState(() {
-        _layout = _LayoutMode.smooth;
-        _singleFromScroll = false;
-        _pageZoomed = false;
-      });
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _jumpTo(_current, animate: false);
-      });
+      await _exitToReading();
       return;
     }
     if (!_edited) {
@@ -4394,6 +4474,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
           title: Text(_name, maxLines: 1, overflow: TextOverflow.ellipsis),
           actions: [
             if (hasDoc) ...[
+              if (_layout != _LayoutMode.smooth)
+                IconButton(
+                  tooltip: 'Back to reading',
+                  icon: const Icon(Icons.menu_book),
+                  onPressed: _exitToReading,
+                ),
               IconButton(
                 tooltip: 'Add photo on this page',
                 icon: const Icon(Icons.add_photo_alternate_outlined),
@@ -4800,7 +4886,7 @@ class _ZoomablePageState extends State<_ZoomablePage>
   late final AnimationController _anim;
   Animation<Matrix4>? _animMatrix;
   double _scale = 1;
-  double _dpi = 140;
+  double _dpi = 110;
   Offset _doubleTapPos = Offset.zero;
   // Raw-pointer pinch/pan. InteractiveViewer got stuck zoomed because
   // panEnabled toggled mid-gesture and its scale recognizer lost the
@@ -4815,10 +4901,10 @@ class _ZoomablePageState extends State<_ZoomablePage>
   Size _box = Size.zero;
 
   static double _dpiFor(double scale) {
-    if (scale > 3.0) return 240;
-    if (scale > 2.0) return 220;
-    if (scale > 1.3) return 180;
-    return 140;
+    if (scale > 3.0) return 220;
+    if (scale > 2.0) return 190;
+    if (scale > 1.3) return 150;
+    return 110;
   }
 
   @override
@@ -4927,7 +5013,10 @@ class _ZoomablePageState extends State<_ZoomablePage>
         ..multiply(_pinchStartMatrix);
       _ctrl.value = _clamped(m);
     } else if (_pointers.length == 1 && _panLast != null) {
-      final delta = e.localPosition - _panLast!;
+      // One finger: straight vertical movement only. Left/right pan
+      // needs two fingers (pinch focal movement above), so a zoomed
+      // page never drifts sideways under a single scrolling finger.
+      final delta = Offset(0, e.localPosition.dy - _panLast!.dy);
       _panLast = e.localPosition;
       final m = _ctrl.value.clone()
         ..setEntry(0, 3, _ctrl.value.getTranslation().x + delta.dx)
@@ -5042,15 +5131,23 @@ class _ZoomablePageState extends State<_ZoomablePage>
 
 class _StrokePainter extends CustomPainter {
   final List<_Stroke> strokes;
-  final _Stroke? live;
-  const _StrokePainter({required this.strokes, this.live});
+  final int livePage;
+  final ValueNotifier<_Stroke?> liveListenable;
+  final ValueNotifier<int> liveTick;
+  _StrokePainter({
+    required this.strokes,
+    required this.livePage,
+    required this.liveListenable,
+    required this.liveTick,
+  }) : super(repaint: Listenable.merge([liveListenable, liveTick]));
 
   @override
   void paint(Canvas canvas, Size size) {
     for (final s in strokes) {
       _draw(canvas, size, s);
     }
-    if (live != null) _draw(canvas, size, live!);
+    final live = liveListenable.value;
+    if (live != null && live.page == livePage) _draw(canvas, size, live);
   }
 
   void _draw(Canvas canvas, Size size, _Stroke s) {
@@ -5113,7 +5210,8 @@ class _StrokePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_StrokePainter old) => true;
+  bool shouldRepaint(_StrokePainter old) =>
+      old.strokes.length != strokes.length || old.livePage != livePage;
 }
 
 // ---------------------------------------------------------------------------
