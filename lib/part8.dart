@@ -1071,6 +1071,60 @@ class PrivateFolderTool extends StatefulWidget {
 
 class _PrivateFolderToolState extends State<PrivateFolderTool> {
   List<File> files = [];
+  // System lock: phone ka fingerprint / PIN / pattern (local_auth,
+  // biometricOnly false = PIN fallback bhi chalega).
+  bool _lockOn = true;
+  bool _unlocked = false;
+  bool _checking = true;
+
+  Future<bool> _auth(String reason) async {
+    try {
+      final auth = LocalAuthentication();
+      final supported = await auth.isDeviceSupported();
+      if (!supported) return true; // phone me lock hi nahi: band mat karo
+      return await auth.authenticate(
+        localizedReason: reason,
+        options: const AuthenticationOptions(
+            stickyAuth: true, biometricOnly: false),
+      );
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Future<void> _initLock() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      _lockOn = p.getBool('private_lock_on') ?? true;
+    } catch (_) {}
+    if (!_lockOn) {
+      if (mounted) setState(() { _unlocked = true; _checking = false; });
+      return;
+    }
+    final ok = await _auth('Private folder kholne ke liye fingerprint / PIN');
+    if (mounted) {
+      setState(() { _unlocked = ok; _checking = false; });
+      if (ok) showActionFeedback(context, FeedbackKind.unlock, big: false);
+    }
+  }
+
+  Future<void> _setLock(bool on) async {
+    if (!on && !await _auth('Lock band karne ke liye fingerprint / PIN')) {
+      return;
+    }
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setBool('private_lock_on', on);
+    } catch (_) {}
+    if (mounted) {
+      setState(() { _lockOn = on; _unlocked = true; });
+      showActionFeedback(context, FeedbackKind.lock,
+          message: on
+              ? 'Private folder lock ON — fingerprint / PIN lagega'
+              : 'Private folder lock OFF',
+          big: false);
+    }
+  }
 
   Future<Directory> _dir() async {
     final base = await getApplicationDocumentsDirectory();
@@ -1083,6 +1137,7 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
   void initState() {
     super.initState();
     _load();
+    _initLock();
   }
 
   Future<void> _load() async {
@@ -1112,6 +1167,47 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
 
   @override
   Widget build(BuildContext context) {
+    if (_checking) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Private folder')),
+        body: const Center(child: CircularProgressIndicator()),
+      );
+    }
+    if (!_unlocked) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Private folder')),
+        body: PastelBackground(
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.lock, size: 72, color: kPrimary),
+                const SizedBox(height: 14),
+                const Text('Private folder locked',
+                    style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w800,
+                        color: kInk)),
+                const SizedBox(height: 18),
+                FilledButton.icon(
+                  onPressed: () async {
+                    final ok = await _auth(
+                        'Private folder kholne ke liye fingerprint / PIN');
+                    if (mounted && ok) {
+                      setState(() => _unlocked = true);
+                      showActionFeedback(context, FeedbackKind.unlock,
+                          big: false);
+                    }
+                  },
+                  icon: const Icon(Icons.fingerprint),
+                  label: const Text('Unlock — fingerprint / PIN'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     return Scaffold(
       appBar: AppBar(title: const Text('Private folder')),
       body: PastelBackground(
@@ -1119,10 +1215,22 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
           padding: const EdgeInsets.all(16),
           children: [
             Card(
+              child: SwitchListTile(
+                secondary: const Icon(Icons.fingerprint, color: kPrimary),
+                title: const Text('Private folder lock',
+                    style: TextStyle(
+                        fontWeight: FontWeight.w700, color: kInk)),
+                subtitle: const Text(
+                    'Phone ka fingerprint / PIN / pattern lagega kholne me'),
+                value: _lockOn,
+                onChanged: _setLock,
+              ),
+            ),
+            Card(
               child: ListTile(
                 leading: const Icon(Icons.lock, color: kPrimary),
                 title: Text('Hidden inside the app'),
-                subtitle: Text('Not visible in gallery/file manager. Note: not encrypted — turn on app lock for safety.'),
+                subtitle: Text('Not visible in gallery/file manager. Note: not encrypted.'),
               ),
             ),
             const SizedBox(height: 14),

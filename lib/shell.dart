@@ -416,10 +416,31 @@ class _MainShellState extends State<MainShell> {
                         _avatar(radius: 40),
                         Positioned(
                           right: 0,
-                          bottom: 0,
-                          child: InkWell(
-                            onTap: _pickPhoto,
-                            customBorder: const CircleBorder(),
+                          top: 0,
+                          child: PopupMenuButton<String>(
+                            tooltip: 'Photo edit / delete',
+                            onSelected: (v) {
+                              if (v == 'edit') _pickPhoto();
+                              if (v == 'delete') _removePhoto();
+                            },
+                            itemBuilder: (_) => [
+                              const PopupMenuItem(
+                                value: 'edit',
+                                child: ListTile(
+                                  leading: Icon(Icons.photo_library),
+                                  title: Text('Edit photo'),
+                                ),
+                              ),
+                              if (_photoPath != null)
+                                const PopupMenuItem(
+                                  value: 'delete',
+                                  child: ListTile(
+                                    leading: Icon(Icons.delete_outline,
+                                        color: Color(0xFFE63946)),
+                                    title: Text('Delete photo'),
+                                  ),
+                                ),
+                            ],
                             child: Container(
                               padding: const EdgeInsets.all(6),
                               decoration: const BoxDecoration(
@@ -427,7 +448,7 @@ class _MainShellState extends State<MainShell> {
                                 shape: BoxShape.circle,
                               ),
                               child: const Icon(
-                                Icons.photo_camera,
+                                Icons.edit,
                                 size: 16,
                                 color: Colors.white,
                               ),
@@ -437,14 +458,29 @@ class _MainShellState extends State<MainShell> {
                       ],
                     ),
                     const SizedBox(height: 10),
-                    Text(
-                      _nickname,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                        color: kInk,
-                      ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            _nickname,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              color: kInk,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Edit name',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.edit,
+                              size: 16, color: kPrimary),
+                          onPressed: _editNickname,
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 2),
                     const Text(
@@ -454,28 +490,6 @@ class _MainShellState extends State<MainShell> {
                   ],
                 ),
               ),
-              _drawerSection('ACCOUNT'),
-              _drawerTile(
-                icon: Icons.photo_library,
-                color: const Color(0xFF00B4A2),
-                title: 'Change photo',
-                subtitle: 'Pick a round profile photo from Gallery',
-                onTap: _pickPhoto,
-              ),
-              _drawerTile(
-                icon: Icons.edit,
-                color: kPrimary,
-                title: 'Edit nickname',
-                subtitle: _nickname,
-                onTap: _editNickname,
-              ),
-              if (_photoPath != null)
-                _drawerTile(
-                  icon: Icons.person_off,
-                  color: const Color(0xFFF15BB5),
-                  title: 'Remove photo',
-                  onTap: _removePhoto,
-                ),
               _drawerSection('APP'),
               _drawerTile(
                 icon: Icons.lock,
