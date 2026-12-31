@@ -71,6 +71,9 @@ jobs:
               p.write_text(pkg + '\n\n' + native)
               print('MainActivity spliced:', fp, pkg)
           m=pathlib.Path('android/app/src/main/AndroidManifest.xml'); t=m.read_text()
+          # PDF page bitmaps: large heap avoids OOM kills under load
+          if 'android:largeHeap' not in t:
+              t=t.replace('<application','<application android:largeHeap="true"',1)
           if 'WRITE_EXTERNAL_STORAGE' not in t:
               t=t.replace('<application',
                 '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>\n    <application',1)

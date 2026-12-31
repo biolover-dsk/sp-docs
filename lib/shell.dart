@@ -91,6 +91,10 @@ class _MainShellState extends State<MainShell> {
             'Continue previous file or open new?\n\n${info.name}\nPage ${info.page + 1}'),
         actions: [
           TextButton(
+            onPressed: () => Navigator.pop(ctx, 'cancel'),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
             onPressed: () => Navigator.pop(ctx, 'new'),
             child: const Text('Open new file'),
           ),
@@ -102,7 +106,7 @@ class _MainShellState extends State<MainShell> {
         ],
       ),
     );
-    if (!mounted || choice == null) return;
+    if (!mounted || choice == null || choice == 'cancel') return;
     if (choice == 'new') {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(builder: (_) => const ReaderScreen()),

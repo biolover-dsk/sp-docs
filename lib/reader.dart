@@ -545,6 +545,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // Render + text caches
   final Map<String, Future<Uint8List?>> _rasterCache = {};
   final Map<int, String> _textCache = {};
+  // At most 2 native page renders at once: fast scrolling used to fire
+  // many simultaneous high-DPI renders -> lag and OOM kills.
+  int _rasterRunning = 0;
+  final List<Completer<void>> _rasterWaiters = [];
+  Timer? _persistTimer;
+  // Cumulative page offsets for O(log n) scroll tracking.
+  List<double> _cumHeights = const [];
+  double _cumWidth = -1;
+  int _cumCount = -1;
   List<_TocEntry> _toc = [];
 
   // Annotations
@@ -649,6 +658,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   @override
   void dispose() {
+    _persistTimer?.cancel();
+    _rasterCache.clear();
+    _textCache.clear();
     _autoTimer?.cancel();
     _ttsStop = true;
     _tts.stop();
@@ -877,12 +889,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
     } catch (_) {}
   }
 
-  Future<void> _persistPosition() async {
-    ResumeStore.updatePage(_name, _current);
-    try {
-      final p = await SharedPreferences.getInstance();
-      await p.setInt('reader_pos_$_fileKey', _current);
-    } catch (_) {}
+  void _persistPosition() {
+    // Debounced: scrolling fires this per page; writing prefs every
+    // time janked the scroll. Save once the page settles.
+    _persistTimer?.cancel();
+    _persistTimer = Timer(const Duration(milliseconds: 700), () async {
+      ResumeStore.updatePage(_name, _current);
+      try {
+        final p = await SharedPreferences.getInstance();
+        await p.setInt('reader_pos_$_fileKey', _current);
+      } catch (_) {}
+    });
   }
 
   void _markEdited() {
@@ -932,8 +949,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (shownPage < 0 || shownPage >= _pageCount) return '';
     final orig = _pages[shownPage].orig;
     if (orig == null || _doc == null) return '';
-    final cached = _textCache[orig];
-    if (cached != null) return cached;
+    final cached = _textCache.remove(orig);
+    if (cached != null) {
+      _textCache[orig] = cached; // LRU touch
+      return cached;
+    }
     var text = '';
     try {
       text = PdfTextExtractor(_doc!)
@@ -945,15 +965,20 @@ class _ReaderScreenState extends State<ReaderScreen> {
     text = text
         .replaceAll('\uFFFD', '')
         .replaceAll(RegExp(r'[\uE000-\uF8FF]'), '');
+    while (_textCache.length >= 60) {
+      _textCache.remove(_textCache.keys.first);
+    }
     _textCache[orig] = text;
     return text;
   }
 
-  String _allText({int maxChars = 60000}) {
+  /// Chunked so extracting many pages never freezes the UI thread.
+  Future<String> _allText({int maxChars = 60000}) async {
     final buf = StringBuffer();
     for (var i = 0; i < _pageCount && buf.length < maxChars; i++) {
       final t = _pageText(i).trim();
       if (t.isNotEmpty) buf.writeln(t);
+      if (i % 8 == 7) await Future<void>.delayed(Duration.zero);
     }
     final s = buf.toString();
     return s.length > maxChars ? s.substring(0, maxChars) : s;
@@ -962,20 +987,37 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // ----- raster rendering (lazy + cached) -----
 
   Future<Uint8List?> _raster(int orig, double dpi) {
+    dpi = dpi.clamp(36, 240); // 320 DPI bitmaps were ~38 MB decoded: OOM
     final key = '${orig}_${dpi.round()}';
-    final hit = _rasterCache[key];
-    if (hit != null) return hit;
-    // High-DPI renders are big; keep the cache small (oldest first out).
-    while (_rasterCache.length >= 18) {
+    final hit = _rasterCache.remove(key);
+    if (hit != null) {
+      _rasterCache[key] = hit; // LRU touch
+      return hit;
+    }
+    while (_rasterCache.length >= 10) {
       _rasterCache.remove(_rasterCache.keys.first);
     }
     final fut = () async {
+      // Serialize native renders (max 2): unbounded parallel renders
+      // during fast scroll caused lag and the app being killed.
+      while (_rasterRunning >= 2) {
+        final c = Completer<void>();
+        _rasterWaiters.add(c);
+        await c.future;
+      }
+      _rasterRunning++;
       try {
         await for (final page
             in Printing.raster(_bytes!, pages: [orig], dpi: dpi)) {
           return await page.toPng();
         }
-      } catch (_) {}
+      } catch (_) {
+      } finally {
+        _rasterRunning--;
+        if (_rasterWaiters.isNotEmpty) {
+          _rasterWaiters.removeAt(0).complete();
+        }
+      }
       _rasterCache.remove(key); // do not cache failures
       return null;
     }();
@@ -1008,17 +1050,27 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
     if (!_scrollCtrl.hasClients || _pageCount == 0) return;
     final width = MediaQuery.of(context).size.width;
-    final offset = _scrollCtrl.offset + 120;
-    var y = _isLandscape ? 0.0 : 12.0;
-    var page = 0;
-    for (var i = 0; i < _pageCount; i++) {
-      final h = _pageHeightAt(i, width - _pageInset * 2) + 44;
-      if (offset < y + h) {
-        page = i;
-        break;
+    if (_cumWidth != width || _cumCount != _pageCount) {
+      _cumWidth = width;
+      _cumCount = _pageCount;
+      final cum = <double>[];
+      var y = _isLandscape ? 0.0 : 12.0;
+      for (var i = 0; i < _pageCount; i++) {
+        y += _pageHeightAt(i, width - _pageInset * 2) + 44;
+        cum.add(y);
       }
-      y += h;
-      page = i;
+      _cumHeights = cum;
+    }
+    final offset = _scrollCtrl.offset + 120;
+    var lo = 0, hi = _cumHeights.length - 1, page = hi;
+    while (lo <= hi) {
+      final mid = (lo + hi) ~/ 2;
+      if (offset < _cumHeights[mid]) {
+        page = mid;
+        hi = mid - 1;
+      } else {
+        lo = mid + 1;
+      }
     }
     if (page != _current && mounted) {
       setState(() => _current = page);
@@ -1148,15 +1200,24 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   // ----- one page (image + annotations + overlay images) -----
 
-  Widget _pageImage(_PageRef ref, {required bool thumb, double dpi = 160}) {
+  Widget _pageImage(_PageRef ref, {required bool thumb, double dpi = 140}) {
     Widget inner;
     if (ref.photo != null) {
-      inner = Image.memory(ref.photo!, fit: BoxFit.contain);
+      inner = Image.memory(ref.photo!,
+          fit: BoxFit.contain, cacheWidth: thumb ? 240 : 1400);
     } else if (ref.isBlank) {
       // Truly blank white page: nothing written on it, ever.
       inner = Container(color: Colors.white);
     } else {
-      inner = _RasterImage(future: _raster(ref.orig!, thumb ? 48 : dpi));
+      inner = _RasterImage(
+          future: _raster(ref.orig!, thumb ? 48 : dpi),
+          decodeWidth: thumb
+              ? 240
+              : (MediaQuery.of(context).size.width *
+                      MediaQuery.of(context).devicePixelRatio *
+                      (dpi / 140))
+                  .round()
+                  .clamp(700, 1800));
     }
     return ColorFiltered(colorFilter: _colorFilter, child: inner);
   }
@@ -1164,7 +1225,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   /// Full page stack at its natural aspect ratio, with crop applied as a
   /// window over the full page (so annotation coordinates stay stable).
   Widget _buildPage(int index,
-      {bool thumb = false, bool interactive = true, double dpi = 160}) {
+      {bool thumb = false, bool interactive = true, double dpi = 140}) {
     final ref = _pages[index];
     final pageStack = LayoutBuilder(
       builder: (ctx, cons) {
@@ -1369,7 +1430,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                             top: -im.cropT * fullH,
                             width: fullW,
                             height: fullH,
-                            child: Image.memory(im.bytes, fit: BoxFit.fill),
+                            child: Image.memory(im.bytes, fit: BoxFit.fill, cacheWidth: 1000),
                           ),
                         ],
                       ),
@@ -1563,6 +1624,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final inset = _pageInset;
     return ListView.builder(
       controller: _scrollCtrl,
+      cacheExtent: 200, // only visible page(s) + a sliver render
       // Pen active or a page zoomed in: list cannot scroll, so only the
       // ink / the zoomed page pan moves.
       physics: (drawing || _listZoomed)
@@ -1615,6 +1677,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 ? const NeverScrollableScrollPhysics()
                 : const PageScrollPhysics(),
             itemCount: _pageCount,
+            allowImplicitScrolling: false,
             onPageChanged: (i) {
               setState(() {
                 _current = i;
@@ -1641,6 +1704,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           ? const NeverScrollableScrollPhysics()
           : const PageScrollPhysics(),
       itemCount: pairs,
+      allowImplicitScrolling: false,
       onPageChanged: (i) {
         setState(() => _current = math.min(i * 2, _pageCount - 1));
         _persistPosition();
@@ -2734,6 +2798,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   children: [
                     // Thumbnails
                     GridView.builder(
+                      cacheExtent: 200,
                       padding: const EdgeInsets.all(12),
                       gridDelegate:
                           const SliverGridDelegateWithFixedCrossAxisCount(
@@ -2894,7 +2959,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) {
-          void run() {
+          Future<void> run() async {
             final q = ctrl.text.trim();
             hits = [];
             total = 0;
@@ -2915,6 +2980,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
               }
             }
             for (var i = 0; i < _pageCount; i++) {
+              if (i % 8 == 7) {
+                await Future<void>.delayed(Duration.zero);
+              }
               final text = _pageText(i);
               if (text.isEmpty) continue;
               int count;
@@ -3228,9 +3296,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
               ),
               const SizedBox(height: 10),
               OutlinedButton.icon(
-                onPressed: () {
+                onPressed: () async {
                   Navigator.pop(ctx);
-                  _speak(_allText(maxChars: 40000));
+                  _speak(await _allText(maxChars: 40000));
                 },
                 icon: const Icon(Icons.playlist_play),
                 label: const Text('Read all pages'),
@@ -3565,7 +3633,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) {
           Future<void> run(String action) async {
-            final contextText = _allText(maxChars: 12000);
+            final contextText = await _allText(maxChars: 12000);
             if (contextText.trim().isEmpty) {
               setLocal(() => output =
                   'No extractable text found. This looks like a scanned '
@@ -4537,7 +4605,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
 /// sharper one loads, then swaps — no white flash / spinner on zoom.
 class _RasterImage extends StatefulWidget {
   final Future<Uint8List?> future;
-  const _RasterImage({required this.future});
+  final int decodeWidth;
+  const _RasterImage({required this.future, this.decodeWidth = 1200});
   @override
   State<_RasterImage> createState() => _RasterImageState();
 }
@@ -4575,7 +4644,10 @@ class _RasterImageState extends State<_RasterImage> {
   @override
   Widget build(BuildContext context) {
     if (_png != null) {
-      return Image.memory(_png!, fit: BoxFit.fill, gaplessPlayback: true);
+      return Image.memory(_png!,
+          fit: BoxFit.fill,
+          gaplessPlayback: true,
+          cacheWidth: widget.decodeWidth);
     }
     return Container(
       color: Colors.white,
@@ -4598,7 +4670,7 @@ class _RasterImageState extends State<_RasterImage> {
 /// - Zoomed in, panning is ON and the parent locks page-turning.
 /// - While a pen/tool is active ([locked]) zoom and pan are both OFF:
 ///   the page stays still and only the ink moves.
-/// - Zooming raises the render DPI in tiers (160 -> 220 -> 280 -> 320),
+/// - Zooming raises the render DPI in tiers (140 -> 180 -> 220 -> 240),
 ///   so the page is re-rendered sharp instead of a blurry upscale. The
 ///   old render stays on screen until the sharp one is ready.
 class _ZoomablePage extends StatefulWidget {
@@ -4627,14 +4699,14 @@ class _ZoomablePageState extends State<_ZoomablePage>
   late final AnimationController _anim;
   Animation<Matrix4>? _animMatrix;
   double _scale = 1;
-  double _dpi = 160;
+  double _dpi = 140;
   Offset _doubleTapPos = Offset.zero;
 
   static double _dpiFor(double scale) {
-    if (scale > 3.0) return 320;
-    if (scale > 2.0) return 280;
-    if (scale > 1.3) return 220;
-    return 160;
+    if (scale > 3.0) return 240;
+    if (scale > 2.0) return 220;
+    if (scale > 1.3) return 180;
+    return 140;
   }
 
   @override
