@@ -519,7 +519,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // Reading position / appearance
   int _current = 0;
   _ViewMode _viewMode = _ViewMode.normal;
-  _LayoutMode _layout = _LayoutMode.single; // full-screen page first: pinch/double-tap zoom, swipe to turn
+  // Default: continuous scroll (as before). Tapping a page in the scroll
+  // list opens that page in single-page swipe mode.
+  _LayoutMode _layout = _LayoutMode.continuous;
+  bool _singleFromScroll = false; // single mode opened by tapping a page
   double _brightness = 1.0;
   bool _keepScreenOn = false; // stored setting; see note in settings sheet
   double _autoSpeed = 40; // px per second
@@ -695,6 +698,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
 
     _doc?.dispose();
+    _autoTimer?.cancel();
+    _autoTimer = null;
     if (!mounted) {
       doc.dispose();
       return;
@@ -710,6 +715,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _splitB = pages.length > 1 ? 1 : 0;
       _edited = false;
       _tool = _Tool.none;
+      _layout = _LayoutMode.continuous; // every PDF opens in scroll view
+      _singleFromScroll = false;
+      _autoPlaying = false;
       _pageZoomed = false;
       _selectedImage = null;
       _strokes.clear();
@@ -1444,8 +1452,33 @@ class _ReaderScreenState extends State<ReaderScreen> {
               }
             }
           : null,
+      // In the scroll list (fit == false), tapping a page opens it in
+      // single-page swipe mode. Double-tap zoom still works, and taps
+      // while a pen tool is active or the page is zoomed do nothing.
+      onTap: !fit && _tool == _Tool.none
+          ? () => _openSinglePage(index)
+          : null,
       builder: (dpi) => _buildPage(index, dpi: dpi),
     );
+  }
+
+  /// Opens [page] full-screen in single-page swipe mode (from a tap on
+  /// the page in continuous scroll, or the fullscreen button). Back
+  /// returns to the scroll list at the current page.
+  void _openSinglePage(int page) {
+    _stopAutoScroll();
+    setState(() {
+      _current = page;
+      _layout = _LayoutMode.single;
+      _singleFromScroll = true;
+      _pageZoomed = false;
+    });
+    _persistPosition();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_pageCtrl.hasClients) _pageCtrl.jumpToPage(page);
+    });
+    showActionFeedback(context, FeedbackKind.open,
+        message: 'Page ${page + 1} — swipe left for next page', big: false);
   }
 
   Widget _insertSeparator(int afterPage) {
@@ -1495,19 +1528,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 child: IconButton(
                   tooltip: 'Open this page full screen',
                   icon: const Icon(Icons.fullscreen, size: 20),
-                  onPressed: () {
-                    setState(() {
-                      _current = page;
-                      _layout = _LayoutMode.single;
-                      _pageZoomed = false;
-                    });
-                    _persistPosition();
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (_pageCtrl.hasClients) _pageCtrl.jumpToPage(page);
-                    });
-                    showActionFeedback(context, FeedbackKind.open,
-                        message: 'Page ${page + 1} full screen', big: false);
-                  },
+                  onPressed: () => _openSinglePage(page),
                 ),
               ),
             ),
@@ -1524,8 +1545,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
         Expanded(
           child: PageView.builder(
             controller: _pageCtrl,
-            // User asked: swipe right = next page, swipe left = previous.
-            reverse: true,
+            // Standard direction: next pages are on the right side, so
+            // swipe LEFT = next page, swipe RIGHT = previous page.
+            reverse: false,
             // Locked while writing (ink only) or while zoomed (pan the
             // zoomed page; pinch / double-tap out, then swipe to turn).
             physics: (drawing || _pageZoomed)
@@ -2438,6 +2460,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _stopAutoScroll();
     setState(() {
       _layout = layout;
+      _singleFromScroll = false; // chosen manually, not by tapping a page
       _pageZoomed = false;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -4074,6 +4097,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   Future<void> _handleBack() async {
+    // Single-page mode was opened by tapping a page in the scroll list:
+    // back first returns to continuous scroll at the current page.
+    if (_singleFromScroll) {
+      setState(() {
+        _layout = _LayoutMode.continuous;
+        _singleFromScroll = false;
+        _pageZoomed = false;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _jumpTo(_current, animate: false);
+      });
+      return;
+    }
     if (!_edited) {
       Navigator.pop(context);
       return;
@@ -4120,7 +4156,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Widget build(BuildContext context) {
     final hasDoc = _bytes != null && _pageCount > 0;
     return PopScope(
-      canPop: !_edited,
+      canPop: !_edited && !_singleFromScroll,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _handleBack();
       },
@@ -4474,6 +4510,7 @@ class _ZoomablePage extends StatefulWidget {
   final bool fit; // fit whole page in viewport vs natural height
   final bool locked; // drawing tool active
   final ValueChanged<bool>? onZoomChanged;
+  final VoidCallback? onTap; // scroll list: tap page -> single-page mode
   final Widget Function(double dpi) builder;
   const _ZoomablePage({
     super.key,
@@ -4482,6 +4519,7 @@ class _ZoomablePage extends StatefulWidget {
     required this.locked,
     required this.builder,
     this.onZoomChanged,
+    this.onTap,
   });
   @override
   State<_ZoomablePage> createState() => _ZoomablePageState();
@@ -4588,6 +4626,14 @@ class _ZoomablePageState extends State<_ZoomablePage>
           height: boxH,
           child: GestureDetector(
             behavior: HitTestBehavior.translucent,
+            // Single tap (scroll list only). It waits out the double-tap
+            // window, so double-tap zoom still wins; a tap while zoomed
+            // in or while writing does nothing.
+            onTap: widget.onTap == null || widget.locked
+                ? null
+                : () {
+                    if (_scale <= 1.05) widget.onTap!();
+                  },
             onDoubleTapDown: (d) => _doubleTapPos = d.localPosition,
             onDoubleTap: () => _doubleTap(Size(vw, boxH)),
             child: InteractiveViewer(
