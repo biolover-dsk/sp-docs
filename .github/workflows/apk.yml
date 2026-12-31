@@ -26,14 +26,35 @@ jobs:
           cp -r /tmp/our-lib lib
           cp /tmp/our-pubspec.yaml pubspec.yaml
           sed -i 's/android:label="[^"]*"/android:label="SP Docs"/' android/app/src/main/AndroidManifest.xml
-          # SP logo app icon (sab densities + adaptive)
-          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
-            mkdir -p android/app/src/main/res/mipmap-$d
-            cp native/icons/mipmap-$d/*.png android/app/src/main/res/mipmap-$d/
-          done
+          # SP logo app icon: assets/icon.png se sab densities + adaptive generate karo
+          python3 -m pip install --quiet pillow
+          python3 - <<'PYEOF'
+          from PIL import Image
+          import pathlib
+          src = Image.open('assets/icon.png').convert('RGB')
+          sizes = {'mdpi':48,'hdpi':72,'xhdpi':96,'xxhdpi':144,'xxxhdpi':192}
+          for d, s in sizes.items():
+              out = pathlib.Path(f'android/app/src/main/res/mipmap-{d}')
+              out.mkdir(parents=True, exist_ok=True)
+              src.resize((s, s), Image.LANCZOS).save(out/'ic_launcher.png')
+              src.resize((s, s), Image.LANCZOS).save(out/'ic_launcher_round.png')
+              # Adaptive icon: 108dp canvas (2.25x), foreground inset, background full
+              a = int(s * 2.25)
+              src.resize((a, a), Image.LANCZOS).save(out/'ic_launcher_background.png')
+              fg = Image.new('RGBA', (a, a), (0, 0, 0, 0))
+              inner = int(a * 0.72)
+              fg.paste(src.resize((inner, inner), Image.LANCZOS), ((a-inner)//2, (a-inner)//2))
+              fg.save(out/'ic_launcher_foreground.png')
+              print(d, s, a)
+          print('Launcher icons generated from assets/icon.png')
+          PYEOF
           mkdir -p android/app/src/main/res/mipmap-anydpi-v26
           cp native/icons/ic_launcher.xml android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
           cp native/icons/ic_launcher.xml android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+          # Resource path shortening band: APK me res/mipmap-*/ic_launcher.png saaf dikhe
+          echo 'android.enableResourceOptimizations=false' >> android/gradle.properties
+          ls -lh android/app/src/main/res/mipmap-*/ic_launcher.png
+          grep -q 'android:icon' android/app/src/main/AndroidManifest.xml || true
           sed -i 's|android:icon="[^"]*"|android:icon="@mipmap/ic_launcher"|' android/app/src/main/AndroidManifest.xml
           grep -q 'android:roundIcon' android/app/src/main/AndroidManifest.xml || sed -i 's|android:icon="@mipmap/ic_launcher"|android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"|' android/app/src/main/AndroidManifest.xml
           mkdir -p android/app/src/main/res/drawable android/app/src/main/res/drawable-v21
@@ -126,8 +147,15 @@ jobs:
         run: flutter pub get
       - name: Build APK (unsigned, apni key se sign hoga)
         run: flutter build apk --release --build-number=${{ github.run_number }} --no-shrink
-      - name: Verify Hindi font inside APK
-        run: unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -i NotoSansDevanagari
+      - name: Verify Hindi font + launcher icons inside APK
+        run: |
+          unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -i NotoSansDevanagari
+          unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -E 'res/mipmap-[^/]+/ic_launcher(_round|_foreground|_background)?\.(png|xml)'
+          test "$(unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -cE 'res/mipmap-(mdpi|hdpi|xhdpi|xxhdpi|xxxhdpi)/ic_launcher\.png')" = "5"
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)
+          "$AAPT2" dump badging build/app/outputs/flutter-apk/app-release.apk | grep -E "^(package|application:|application-label:|launchable-activity:)"
+          "$AAPT2" dump badging build/app/outputs/flutter-apk/app-release.apk | grep -q "icon='res/mipmap"
+          echo 'Manifest icon reference resolves to a mipmap resource'
       - name: Sign with own key (alias shubham)
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE }}
@@ -138,11 +166,11 @@ jobs:
           echo "apksigner: $APKSIGNER"
           "$APKSIGNER" sign --ks /tmp/release.jks --ks-key-alias shubham \
             --ks-pass "pass:$KEYPASS" --key-pass "pass:$KEYPASS" \
-            --out PDF-Tools-SHUBH.apk \
+            --out SPDocs.apk \
             build/app/outputs/flutter-apk/app-release.apk
-          "$APKSIGNER" verify --print-certs PDF-Tools-SHUBH.apk | head -5
+          "$APKSIGNER" verify --verbose --print-certs SPDocs.apk | head -5
           rm -f /tmp/release.jks
       - uses: actions/upload-artifact@v4
         with:
-          name: pdf-tools-shubh-apk
-          path: PDF-Tools-SHUBH.apk
+          name: spdocs-apk
+          path: SPDocs.apk
