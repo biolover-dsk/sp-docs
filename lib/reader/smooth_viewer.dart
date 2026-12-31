@@ -188,7 +188,10 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
     return Stack(
       children: [
         Positioned.fill(
-          child: PdfViewer.file(
+          // pdfrx 2.4.8 has no pageImageColorFilter; filter the surface.
+          child: ColorFiltered(
+            colorFilter: smoothColorFilter(widget.colorMode),
+            child: PdfViewer.file(
             path,
             controller: _controller,
             params: PdfViewerParams(
@@ -200,7 +203,6 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
               // deeper zoom renders in tiles instead of one huge bitmap.
               onePassRenderingSizeThreshold: 2000,
               limitRenderingCache: true,
-              pageImageColorFilter: smoothColorFilter(widget.colorMode),
               calculateInitialPageNumber: (document, controller) =>
                   widget.initialPage + 1,
               onViewerReady: (document, controller) {
@@ -217,6 +219,7 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
                 }
                 widget.onPageChanged?.call(pageNumber - 1);
               },
+            ),
             ),
           ),
         ),
