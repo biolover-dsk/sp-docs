@@ -1074,14 +1074,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (ref.photo != null) {
       inner = Image.memory(ref.photo!, fit: BoxFit.contain);
     } else if (ref.isBlank) {
-      inner = Container(
-        color: Colors.white,
-        alignment: Alignment.center,
-        child: thumb
-            ? const Icon(Icons.note_add_outlined, color: kMuted)
-            : const Text('Blank page',
-                style: TextStyle(color: kMuted, fontWeight: FontWeight.w600)),
-      );
+      // Truly blank white page: nothing written on it, ever.
+      inner = Container(color: Colors.white);
     } else {
       inner = _RasterImage(future: _raster(ref.orig!, thumb ? 48 : dpi));
     }
