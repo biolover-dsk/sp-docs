@@ -4502,7 +4502,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     try {
       final p = await SharedPreferences.getInstance();
       final key = p.getString('gemini_key')?.trim();
-      return null; // offline AI only, no API key needed
+      return (key == null || key.isEmpty) ? null : key;
     } catch (_) {
       return null;
     }
@@ -4515,9 +4515,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
     try {
       final uri = Uri.parse(
           'https://generativelanguage.googleapis.com/v1beta/models/'
-          'gemini-2.0-flash:generateContent?key=$key');
+          'gemini-2.5-flash:generateContent');
       final request = await client.postUrl(uri);
       request.headers.contentType = ContentType.json;
+      request.headers.set('x-goog-api-key', key);
       request.write(jsonEncode({
         'contents': [
           {
@@ -4558,7 +4559,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
     'their', 'they', 'them', 'then', 'than', 'into', 'also', 'which',
     'when', 'what', 'each', 'other', 'more', 'such', 'only', 'over',
     'between', 'these', 'those', 'there', 'where', 'while', 'about',
-    'है','हैं','और','का','की','के','में','से','को','पर','यह','वह','होता','होती','किया','जाता','लिए','द्वारा','तथा','एवं',
   };
 
   Map<String, int> _wordFreq(String text) {
@@ -4617,7 +4617,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         .toList();
     if (sentences.isEmpty || keywords.length < 4) {
       return 'Not enough text to make MCQs offline. '
-          'Try a text-based PDF or run OCR first.';
+          'Try a text-based PDF, or add a Gemini key for AI MCQs.';
     }
     final rnd = math.Random(42);
     final out = StringBuffer('Practice MCQs (offline):\n');
@@ -4661,7 +4661,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         .toList();
     for (var i = 0; i < lines.length && cards.length < 20; i++) {
       final line = lines[i];
-      final colon = RegExp(r'^([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F ]{2,40})\s*[:\-–]\s*(.{20,})$')
+      final colon = RegExp(r'^([A-Za-z][A-Za-z ]{2,40})\s*[:\-–]\s*(.{20,})$')
           .firstMatch(line);
       if (colon != null) {
         cards.add((colon.group(1)!.trim(), colon.group(2)!.trim()));
@@ -4754,7 +4754,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   cards = _offlineFlashcards(contextText);
                   result = cards.isEmpty
                       ? 'No definitions or headings found for flashcards. '
-                          'Run OCR first for scanned PDFs.'
+                          'Add a Gemini key for AI flashcards.'
                       : 'Tap a card to flip it.';
                   break;
                 default:
@@ -4796,10 +4796,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
                       Expanded(
                         child: Text(
                           hasKey
-                              ? 'Offline AI — bina internet, bina API key'
-                              : 'Offline AI ready — Summary, MCQ, Flashcards, Chat bina internet',
+                              ? 'Online AI on — your own Gemini key, internet se chal raha hai'
+                              : 'Offline study tools ready — Summary, MCQ, Flashcards bina internet. Online AI ke liye apni Gemini key add karo (optional)',
                           style: const TextStyle(color: kMuted),
                         ),
+                      ),
+                      TextButton(
+                        onPressed: () async {
+                          final saved = await _geminiKeyDialog();
+                          hasKey = saved;
+                          setLocal(() {});
+                        },
+                        child: Text(hasKey ? 'Change key' : 'Add my key'),
                       ),
                     ],
                   ),

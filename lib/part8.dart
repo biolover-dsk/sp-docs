@@ -112,7 +112,56 @@ class _SettingsPageState extends State<SettingsPage> {
                 AppSettings.appLockOn, AppSettings.setAppLock,
                 Icons.fingerprint),
             const SizedBox(height: 14),
-            const Card(child: ListTile(leading: Icon(Icons.auto_awesome, color: kPrimary), title: Text('Offline AI'), subtitle: Text('Summary, MCQ, Flashcards aur Chat bina internet, bina API key.'))),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(children: [
+                      Icon(Icons.auto_awesome, color: kPrimary),
+                      SizedBox(width: 8),
+                      Text('Gemini API key',
+                          style: TextStyle(
+                              fontWeight: FontWeight.w700, color: kInk)),
+                    ]),
+                    const SizedBox(height: 6),
+                    Text(
+                      _geminiSaved
+                          ? 'Saved. Reader AI features (summary, flashcards, chat, translation) will use Gemini.'
+                          : 'Optional. Add your own Gemini API key for Reader AI features. Without it, offline study tools still work.',
+                      style: const TextStyle(color: kMuted, height: 1.35),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _geminiKey,
+                      obscureText: !_showKey,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      decoration: InputDecoration(
+                        labelText: 'Gemini API key',
+                        hintText: 'Paste Gemini API key',
+                        prefixIcon: const Icon(Icons.key),
+                        suffixIcon: IconButton(
+                          icon: Icon(_showKey
+                              ? Icons.visibility_off
+                              : Icons.visibility),
+                          onPressed: () =>
+                              setState(() => _showKey = !_showKey),
+                        ),
+                      ),
+                      onSubmitted: (_) => _saveGeminiKey(),
+                    ),
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      onPressed: _saveGeminiKey,
+                      icon: const Icon(Icons.save),
+                      label: const Text('Save Gemini key'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
             const SizedBox(height: 14),
             const StorageSection(),
             const SizedBox(height: 14),
