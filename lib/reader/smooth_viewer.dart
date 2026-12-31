@@ -13,6 +13,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pdfrx/pdfrx.dart';
+import 'package:vector_math/vector_math_64.dart' show Quaternion, Vector3;
 
 /// Reading colour modes for the smooth viewer.
 enum SmoothColorMode { light, sepia, dark }
@@ -270,7 +271,39 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
               // user's request): one finger pans freely.
               panAxis: PanAxis.free,
               panEnabled: widget.interactionEnabled,
+              // Zoom is pinch-only (two fingers); one finger pans/scrolls.
               scaleEnabled: widget.interactionEnabled,
+              // Gesture clamp (not a lock): one finger scrolls up/down
+              // in the current position; sideways movement is allowed
+              // only within the page/document bounds, so the page can
+              // never drift past its left/right edges or leave a gap.
+              // At fit-width this pins X to the centre (no sideways
+              // drift while scrolling); zoomed in, X pans freely until
+              // the page edge reaches the screen edge.
+              normalizeMatrix: (matrix, viewSize, layout, controller) {
+                if (controller == null || !controller.isReady) {
+                  return matrix;
+                }
+                final zoom = matrix.zoom
+                    .clamp(controller.minScale, controller.maxScale);
+                final pos = matrix.calcPosition(viewSize);
+                final hw = viewSize.width / 2 / zoom;
+                final hh = viewSize.height / 2 / zoom;
+                final docW = layout.documentSize.width;
+                final docH = layout.documentSize.height;
+                final x = docW <= hw * 2
+                    ? docW / 2
+                    : pos.dx.clamp(hw, docW - hw);
+                final y = docH <= hh * 2
+                    ? docH / 2
+                    : pos.dy.clamp(hh, docH - hh);
+                return Matrix4.compose(
+                  Vector3(-x * zoom + viewSize.width / 2,
+                      -y * zoom + viewSize.height / 2, 0),
+                  Quaternion.identity(),
+                  Vector3(zoom, zoom, zoom),
+                );
+              },
               pageOverlaysBuilder: widget.pageOverlayBuilder == null
                   ? null
                   : (context, pageRect, page) => [
