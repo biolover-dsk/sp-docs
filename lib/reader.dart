@@ -546,7 +546,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   final List<_OverlayImage> _images = [];
   _Tool _tool = _Tool.none;
   Color _inkColor = const Color(0xFF066CFF);
-  double _inkWidth = 0.006;
+  double _inkSize = 6; // thickness 1-20 for pen/highlighter/shapes
   _Stroke? _liveStroke;
   int _erasePage = 0;
   int? _inkPointer; // active drawing finger; others are ignored
@@ -1291,10 +1291,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
       return;
     }
     if (_tool == _Tool.sticky || _tool == _Tool.none) return;
+    // Thickness slider (1-20) drives every drawing tool; highlighter
+    // stays proportionally fatter, underline/strikethrough slimmer.
+    final base = _inkSize / 1000;
     final width = switch (_tool) {
-      _Tool.highlighter || _Tool.highlight => 0.028,
-      _Tool.underline || _Tool.strikethrough => 0.004,
-      _ => _inkWidth,
+      _Tool.highlighter || _Tool.highlight => (base * 4).clamp(0.004, 0.08),
+      _Tool.underline || _Tool.strikethrough => (base * 0.7).clamp(0.001, 0.02),
+      _ => base,
     };
     setState(() {
       _liveStroke = _Stroke(page, _tool, _inkColor.toARGB32(), width, [p]);
@@ -2311,13 +2314,40 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   ),
                 ),
               const SizedBox(width: 2),
-              const Text('Width', style: TextStyle(fontSize: 12.5)),
+              const Text('Thickness', style: TextStyle(fontSize: 12.5)),
               Expanded(
                 child: Slider(
-                  value: _inkWidth,
-                  min: 0.002,
-                  max: 0.02,
-                  onChanged: (v) => setState(() => _inkWidth = v),
+                  value: _inkSize,
+                  min: 1,
+                  max: 20,
+                  divisions: 19,
+                  label: '${_inkSize.round()}',
+                  onChanged: (v) => setState(() => _inkSize = v),
+                ),
+              ),
+              Text('${_inkSize.round()}',
+                  style: const TextStyle(
+                      fontSize: 13, fontWeight: FontWeight.w800)),
+              const SizedBox(width: 8),
+              // Live preview: sample stroke in current colour + thickness.
+              Container(
+                width: 44,
+                height: 26,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF7F2FF),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Container(
+                  width: 34,
+                  height: _inkSize.clamp(1, 20),
+                  decoration: BoxDecoration(
+                    color: _tool == _Tool.highlighter ||
+                            _tool == _Tool.highlight
+                        ? _inkColor.withValues(alpha: 0.45)
+                        : _inkColor,
+                    borderRadius: BorderRadius.circular(99),
+                  ),
                 ),
               ),
             ],
