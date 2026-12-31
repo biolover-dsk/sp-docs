@@ -25,16 +25,21 @@ class PdfToolsApp extends StatelessWidget {
   const PdfToolsApp({super.key});
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
+    return ValueListenableBuilder<bool>(
+      valueListenable: AppSettings.darkMode,
+      builder: (_, dark, __) => MaterialApp(
       title: 'SP Docs',
       debugShowCheckedModeBanner: false,
       theme: appTheme,
+      darkTheme: appDarkTheme,
+      themeMode: dark ? ThemeMode.dark : ThemeMode.light,
       // Hindi/Devanagari fallback for every screen, dialogs included.
       builder: (context, child) => DefaultTextStyle.merge(
         style: const TextStyle(fontFamilyFallback: kFontFallback),
         child: child ?? const SizedBox.shrink(),
       ),
       home: const LockGate(child: MainShell(tools: Home())),
+      ),
     );
   }
 }

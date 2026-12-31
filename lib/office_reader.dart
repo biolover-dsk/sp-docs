@@ -19,6 +19,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 
 import 'errors.dart';
+import 'resume.dart';
 import 'feedback.dart';
 import 'theme.dart';
 import 'utils.dart';
@@ -595,7 +596,9 @@ enum _Mode { light, sepia, dark }
 class OfficeReaderScreen extends StatefulWidget {
   final Uint8List bytes;
   final String name;
-  const OfficeReaderScreen({super.key, required this.bytes, required this.name});
+  final int? initialPage; // resume: open at this page
+  const OfficeReaderScreen(
+      {super.key, required this.bytes, required this.name, this.initialPage});
 
   @override
   State<OfficeReaderScreen> createState() => _OfficeReaderScreenState();
@@ -623,6 +626,14 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
       _doc = parseDocument(widget.bytes, widget.name);
     } catch (e) {
       _error = e.toString();
+    }
+    ResumeStore.remember(widget.name, widget.bytes,
+        page: widget.initialPage ?? 0);
+    if ((widget.initialPage ?? 0) > 0) {
+      _page = widget.initialPage!;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_ctrl.hasClients) _ctrl.jumpToPage(_page);
+      });
     }
     _loadBookmarks();
     _tts.setCompletionHandler(() {
@@ -1181,6 +1192,7 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
               itemCount: doc.pages.length,
               onPageChanged: (i) {
                 setState(() => _page = i);
+                ResumeStore.updatePage(widget.name, i);
                 showActionFeedback(context, FeedbackKind.page,
                     message: '${i + 1} / ${doc.pages.length}', big: false);
               },

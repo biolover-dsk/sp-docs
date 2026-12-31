@@ -161,6 +161,8 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ),
             const SizedBox(height: 14),
+            const StorageSection(),
+            const SizedBox(height: 14),
             const Card(
               child: ListTile(
                 leading: Icon(Icons.cloud_off, color: kPrimary),
@@ -181,6 +183,268 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+
+// ---------------- Storage section (Settings) ----------------
+class _SavedFile {
+  final File file;
+  final int size;
+  final String where;
+  const _SavedFile(this.file, this.size, this.where);
+  String get name => file.path.split('/').last;
+}
+
+class StorageSection extends StatefulWidget {
+  const StorageSection({super.key});
+  @override
+  State<StorageSection> createState() => _StorageSectionState();
+}
+
+class _StorageSectionState extends State<StorageSection> {
+  bool _loading = true;
+  int _appSize = 0; // installed APK size
+  int _dataSize = 0; // app documents (saved files, private, resume)
+  int _cacheSize = 0;
+  List<_SavedFile> _files = [];
+
+  String _fmt(int b) {
+    if (b < 1024) return '$b B';
+    if (b < 1024 * 1024) return '${(b / 1024).toStringAsFixed(0)} KB';
+    if (b < 1024 * 1024 * 1024) {
+      return '${(b / 1024 / 1024).toStringAsFixed(1)} MB';
+    }
+    return '${(b / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
+  }
+
+  Future<int> _dirSize(Directory dir) async {
+    var total = 0;
+    try {
+      await for (final e in dir.list(recursive: true, followLinks: false)) {
+        if (e is File) {
+          try {
+            total += await e.length();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+    return total;
+  }
+
+  Future<void> _refresh() async {
+    setState(() => _loading = true);
+    var appSize = 0;
+    try {
+      appSize = await const MethodChannel('pdf_tools_shubh/gallery')
+              .invokeMethod<int>('appSize') ??
+          0;
+    } catch (_) {}
+    final docs = await getApplicationDocumentsDirectory();
+    final cache = await getTemporaryDirectory();
+    final data = await _dirSize(docs);
+    final cacheSize = await _dirSize(cache);
+    final files = <_SavedFile>[];
+    for (final (sub, label) in [
+      ('library', 'App Library'),
+      ('private', 'Private Folder'),
+      ('resume', 'Resume copy'),
+      ('', 'App files'),
+    ]) {
+      final dir = sub.isEmpty ? docs : Directory('${docs.path}/$sub');
+      try {
+        await for (final e in dir.list()) {
+          if (e is File && !e.path.endsWith('.json')) {
+            files.add(_SavedFile(e, await e.length(), label));
+          }
+        }
+      } catch (_) {}
+    }
+    files.sort((a, b) => b.size.compareTo(a.size));
+    if (!mounted) return;
+    setState(() {
+      _appSize = appSize;
+      _dataSize = data;
+      _cacheSize = cacheSize;
+      _files = files;
+      _loading = false;
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  Future<bool> _confirm(String title, String body) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        title: Text(title),
+        content: Text(body),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(
+                minimumSize: const Size(100, 48),
+                backgroundColor: const Color(0xFFE63946)),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    return ok ?? false;
+  }
+
+  Future<void> _clearCache() async {
+    if (!await _confirm('Clear cache?',
+        'Temporary files (${_fmt(_cacheSize)}) will be deleted. Your saved files stay safe.')) {
+      return;
+    }
+    try {
+      final cache = await getTemporaryDirectory();
+      await for (final e in cache.list()) {
+        try {
+          await e.delete(recursive: true);
+        } catch (_) {}
+      }
+    } catch (_) {}
+    if (mounted) {
+      showActionFeedback(context, FeedbackKind.delete,
+          message: 'Cache cleared');
+    }
+    _refresh();
+  }
+
+  Future<void> _deleteFile(_SavedFile f) async {
+    if (!await _confirm(
+        'Delete file?', '${f.name} (${_fmt(f.size)}) will be deleted.')) {
+      return;
+    }
+    try {
+      await f.file.delete();
+    } catch (_) {}
+    if (mounted) {
+      showActionFeedback(context, FeedbackKind.delete,
+          message: 'File deleted', big: false);
+    }
+    _refresh();
+  }
+
+  Future<void> _deleteAllSaved() async {
+    if (!await _confirm('Delete all saved files?',
+        'All ${_files.length} saved files (${_fmt(_files.fold(0, (a, f) => a + f.size))}) inside SP Docs will be deleted. Files in Downloads/Gallery stay safe.')) {
+      return;
+    }
+    for (final f in _files) {
+      try {
+        await f.file.delete();
+      } catch (_) {}
+    }
+    if (mounted) {
+      showActionFeedback(context, FeedbackKind.delete,
+          message: 'Saved files deleted');
+    }
+    _refresh();
+  }
+
+  Widget _row(IconData icon, String label, int size) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 5),
+        child: Row(children: [
+          Icon(icon, size: 20, color: kPrimary),
+          const SizedBox(width: 10),
+          Expanded(child: Text(label)),
+          Text(_fmt(size),
+              style: const TextStyle(fontWeight: FontWeight.w800, color: kInk)),
+        ]),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final total = _appSize + _dataSize + _cacheSize;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Icon(Icons.storage, color: kPrimary),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Text('Storage',
+                  style: TextStyle(
+                      fontWeight: FontWeight.w800, color: kInk, fontSize: 16)),
+            ),
+            IconButton(
+                tooltip: 'Refresh',
+                icon: const Icon(Icons.refresh),
+                onPressed: _loading ? null : _refresh),
+          ]),
+          if (_loading)
+            const Padding(
+              padding: EdgeInsets.all(18),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else ...[
+            _row(Icons.apps, 'App size', _appSize),
+            _row(Icons.folder, 'Saved files & app data', _dataSize),
+            _row(Icons.cached, 'Cache', _cacheSize),
+            const Divider(),
+            _row(Icons.pie_chart, 'Total space used', total),
+            const SizedBox(height: 10),
+            Row(children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _cacheSize == 0 ? null : _clearCache,
+                  icon: const Icon(Icons.cleaning_services),
+                  label: const Text('Clear cache'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _files.isEmpty ? null : _deleteAllSaved,
+                  icon: const Icon(Icons.delete_sweep),
+                  label: const Text('Delete saved'),
+                ),
+              ),
+            ]),
+            const SizedBox(height: 14),
+            const Text('Saved files',
+                style: TextStyle(fontWeight: FontWeight.w800, color: kInk)),
+            if (_files.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 10),
+                child: Text('No saved files inside the app yet.',
+                    style: TextStyle(color: kMuted)),
+              )
+            else
+              for (final f in _files)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                      f.name.toLowerCase().endsWith('.pdf')
+                          ? Icons.picture_as_pdf
+                          : Icons.insert_drive_file,
+                      color: const Color(0xFFE63946)),
+                  title: Text(f.name,
+                      maxLines: 1, overflow: TextOverflow.ellipsis),
+                  subtitle: Text('${f.where} · ${_fmt(f.size)}'),
+                  trailing: IconButton(
+                    tooltip: 'Delete',
+                    icon: const Icon(Icons.delete_outline,
+                        color: Color(0xFFE63946)),
+                    onPressed: () => _deleteFile(f),
+                  ),
+                ),
+          ],
+        ]),
       ),
     );
   }

@@ -11,6 +11,7 @@ class AppSettings {
   /// and there is no language toggle in Settings.
   static final hindi = ValueNotifier<bool>(false);
   static final appLockOn = ValueNotifier<bool>(false);
+  static final darkMode = ValueNotifier<bool>(false);
   static bool _loaded = false;
 
   static Future<void> load() async {
@@ -23,6 +24,7 @@ class AppSettings {
       animationOn.value = p.getBool('animation') ?? true;
       hindi.value = false; // English UI (ignore any old saved value)
       appLockOn.value = p.getBool('appLock') ?? false;
+      darkMode.value = p.getBool('darkMode') ?? false;
     } catch (_) {}
   }
 
@@ -38,6 +40,7 @@ class AppSettings {
   static void setAnimation(bool v) { animationOn.value = v; _save('animation', v); }
   static void setHindi(bool v) { hindi.value = false; _save('hindi', false); }
   static void setAppLock(bool v) { appLockOn.value = v; _save('appLock', v); }
+  static void setDarkMode(bool v) { darkMode.value = v; _save('darkMode', v); }
 
   /// English label (the Hindi argument is ignored; UI is English-only).
   static String t(String hi, String en) => en;

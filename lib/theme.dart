@@ -76,6 +76,32 @@ final appTheme = ThemeData(
   ),
 );
 
+/// Dark theme: deep backdrop, light pastel cards stay readable
+/// everywhere (no dark-on-dark text), reader pages stay white.
+final appDarkTheme = appTheme.copyWith(
+  brightness: Brightness.dark,
+  scaffoldBackgroundColor: const Color(0xFF17131F),
+  colorScheme: const ColorScheme.dark(
+    primary: kPrimary,
+    secondary: Color(0xFF9B5DE5),
+    tertiary: Color(0xFF00B4A2),
+    surface: Color(0xFFF4EFFA),
+    onSurface: kInk,
+  ),
+  appBarTheme: const AppBarTheme(
+    backgroundColor: Colors.transparent,
+    foregroundColor: Colors.white,
+    elevation: 0,
+    titleTextStyle: TextStyle(
+      fontFamilyFallback: kFontFallback,
+      color: Colors.white,
+      fontSize: 21,
+      fontWeight: FontWeight.w800,
+    ),
+  ),
+  textTheme: appTheme.textTheme.apply(bodyColor: kInk, displayColor: kInk),
+);
+
 /// Page ke peeche halka gradient (cream -> lavender -> mint).
 class PastelBackground extends StatelessWidget {
   final Widget child;
@@ -83,12 +109,19 @@ class PastelBackground extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFFFFF6EC), Color(0xFFF1EAFE), Color(0xFFE6FBF3)],
+          colors: dark
+              ? const [Color(0xFF17131F), Color(0xFF241C38), Color(0xFF12271F)]
+              : const [
+                  Color(0xFFFFF6EC),
+                  Color(0xFFF1EAFE),
+                  Color(0xFFE6FBF3)
+                ],
         ),
       ),
       child: child,

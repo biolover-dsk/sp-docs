@@ -53,6 +53,7 @@ import 'errors.dart';
 import 'feedback.dart';
 import 'office_reader.dart';
 import 'phone_save.dart';
+import 'resume.dart';
 import 'part6.dart' show Library, LibEntry;
 import 'settings.dart';
 import 'theme.dart';
@@ -494,12 +495,14 @@ class ReaderScreen extends StatefulWidget {
   final Uint8List? initialBytes;
   final String? initialName;
   final String? originalPath;
+  final int? initialPage; // resume: open at this page
 
   const ReaderScreen({
     super.key,
     this.initialBytes,
     this.initialName,
     this.originalPath,
+    this.initialPage,
   });
 
   @override
@@ -777,6 +780,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _loading = false;
     });
     _readToc();
+    ResumeStore.remember(name, working, page: widget.initialPage ?? 0);
     await _restoreState();
     if (mounted) {
       showActionFeedback(context, FeedbackKind.open,
@@ -836,7 +840,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
       final p = await SharedPreferences.getInstance();
       _keepScreenOn = p.getBool('reader_keep_on') ?? false;
       _brightness = p.getDouble('reader_brightness') ?? 1.0;
-      final pos = p.getInt('reader_pos_$_fileKey') ?? 0;
+      final pos =
+          widget.initialPage ?? p.getInt('reader_pos_$_fileKey') ?? 0;
       final raw = p.getString('reader_ann_$_fileKey');
       if (raw != null) {
         final j = jsonDecode(raw) as Map<String, dynamic>;
@@ -873,6 +878,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   Future<void> _persistPosition() async {
+    ResumeStore.updatePage(_name, _current);
     try {
       final p = await SharedPreferences.getInstance();
       await p.setInt('reader_pos_$_fileKey', _current);

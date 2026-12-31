@@ -12,6 +12,8 @@ import 'feedback.dart';
 import 'office_reader.dart';
 import 'part8.dart';
 import 'reader.dart';
+import 'resume.dart';
+import 'settings.dart';
 import 'theme.dart';
 
 /// Small celebration (animation + sound) for shell actions such as
@@ -65,10 +67,68 @@ class _MainShellState extends State<MainShell> {
   static const _openWithChannel = MethodChannel('pdftools/openwith');
 
   @override
+  bool _incomingOpened = false;
+
   void initState() {
     super.initState();
     _loadAccount();
     _initOpenWith();
+    _maybeResumePopup();
+  }
+
+  /// On app reopen: "Continue previous file or open new?"
+  Future<void> _maybeResumePopup() async {
+    await Future<void>.delayed(const Duration(milliseconds: 900));
+    if (!mounted || _incomingOpened) return;
+    final info = await ResumeStore.load();
+    if (!mounted || info == null || _incomingOpened) return;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        title: const Text('Continue reading?'),
+        content: Text(
+            'Continue previous file or open new?\n\n${info.name}\nPage ${info.page + 1}'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'new'),
+            child: const Text('Open new file'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size(130, 48)),
+            onPressed: () => Navigator.pop(ctx, 'continue'),
+            child: const Text('Continue'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 'new') {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => const ReaderScreen()),
+      );
+      return;
+    }
+    try {
+      final bytes = await info.file.readAsBytes();
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => sniffExtension(bytes, info.name) == 'pdf'
+              ? ReaderScreen(
+                  initialBytes: bytes,
+                  initialName: info.name,
+                  initialPage: info.page)
+              : OfficeReaderScreen(
+                  bytes: bytes, name: info.name, initialPage: info.page),
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Previous file could not be opened.')));
+      }
+    }
   }
 
   /// PDFs opened with SP Docs from other apps (Android VIEW intent).
@@ -93,6 +153,7 @@ class _MainShellState extends State<MainShell> {
     final bytes = data['bytes'];
     final name = data['name'];
     if (bytes is! Uint8List || bytes.isEmpty) return;
+    _incomingOpened = true;
     // Post-frame: getInitialPdf can reply before the first frame on
     // cold start, when pushing a route would be unsafe.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -467,6 +528,21 @@ class _MainShellState extends State<MainShell> {
     return Scaffold(
       key: _scaffoldKey,
       appBar: AppBar(
+        // Top-left dark / light theme toggle (choice is saved).
+        leading: ValueListenableBuilder<bool>(
+          valueListenable: AppSettings.darkMode,
+          builder: (_, dark, __) => IconButton(
+            tooltip: dark ? 'Light theme' : 'Dark theme',
+            icon: Icon(dark ? Icons.light_mode : Icons.dark_mode),
+            onPressed: () {
+              AppSettings.setDarkMode(!dark);
+              _celebrateShell(context,
+                  kind: FeedbackKind.tap,
+                  message: dark ? 'Light theme' : 'Dark theme',
+                  big: false);
+            },
+          ),
+        ),
         title: const Text('SP Docs'),
         actions: [
           Padding(

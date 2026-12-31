@@ -121,6 +121,14 @@ class MainActivity : FlutterFragmentActivity() {
                             result.error("SAVE_FAILED", e.message, null)
                         }
                     }
+                    "appSize" -> {
+                        try {
+                            val apk = java.io.File(applicationInfo.sourceDir)
+                            result.success(if (apk.exists()) apk.length() else 0L)
+                        } catch (e: Exception) {
+                            result.success(0L)
+                        }
+                    }
                     "requestStoragePermission" -> {
                         ensureStoragePermission { granted ->
                             result.success(granted)
