@@ -33,6 +33,7 @@ class MainActivity : FlutterFragmentActivity() {
     private var pendingPermission: ((Boolean) -> Unit)? = null
     private var pendingCreateResult: MethodChannel.Result? = null
     private var pendingCreateBytes: ByteArray? = null
+    private var pendingPickResult: MethodChannel.Result? = null
 
     /// Android 9 and below need the storage permission (direct Allow
     /// popup). Android 10+ saves through MediaStore, no popup needed.
@@ -67,6 +68,21 @@ class MainActivity : FlutterFragmentActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 7103) {
+            val result = pendingPickResult ?: return
+            pendingPickResult = null
+            val uri = data?.data
+            if (resultCode != RESULT_OK || uri == null) {
+                result.success(null); return
+            }
+            takePersistable(uri, data.flags)
+            readPdfAsync(uri, displayName(uri)) { payload ->
+                if (payload == null) {
+                    result.error("OPEN_FAILED", "Picked file could not be read", null)
+                } else result.success(payload)
+            }
+            return
+        }
         if (requestCode != 7102) return
         val result = pendingCreateResult ?: return
         val bytes = pendingCreateBytes
@@ -172,11 +188,19 @@ class MainActivity : FlutterFragmentActivity() {
                                 ?: throw IllegalArgumentException("uri missing")
                             val bytes = call.argument<ByteArray>("bytes")
                                 ?: throw IllegalArgumentException("bytes missing")
-                            contentResolver.openOutputStream(Uri.parse(uri), "wt")
-                                ?.use { it.write(bytes) }
-                                ?: throw IllegalStateException(
-                                    "Could not open the picked location for writing")
-                            result.success(true)
+                            Thread {
+                                try {
+                                    contentResolver.openOutputStream(Uri.parse(uri), "wt")
+                                        ?.use { it.write(bytes) }
+                                        ?: throw IllegalStateException(
+                                            "Could not open the picked location for writing")
+                                    runOnUiThread { result.success(true) }
+                                } catch (e: Exception) {
+                                    runOnUiThread {
+                                        result.error("SAVE_FAILED", e.message, null)
+                                    }
+                                }
+                            }.start()
                         } catch (e: Exception) {
                             result.error("SAVE_FAILED", e.message, null)
                         }
@@ -216,6 +240,67 @@ class MainActivity : FlutterFragmentActivity() {
                         } catch (e: Exception) {
                             result.error("OPEN_FAILED", e.message, null)
                         }
+                    }
+                    "pickDocument" -> {
+                        if (pendingPickResult != null) {
+                            result.error("OPEN_FAILED", "Picker already open", null)
+                        } else {
+                            pendingPickResult = result
+                            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
+                                    "application/pdf",
+                                    "application/vnd.ms-powerpoint",
+                                    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                                    "application/msword",
+                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                    "application/vnd.ms-excel",
+                                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    "application/vnd.oasis.opendocument.text",
+                                    "application/vnd.oasis.opendocument.spreadsheet",
+                                    "application/vnd.oasis.opendocument.presentation",
+                                    "text/plain", "text/csv", "image/*"))
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+                            }
+                            try {
+                                @Suppress("DEPRECATION")
+                                startActivityForResult(intent, 7103)
+                            } catch (e: Exception) {
+                                pendingPickResult = null
+                                result.error("OPEN_FAILED", e.message, null)
+                            }
+                        }
+                    }
+                    "readUri" -> {
+                        val uriText = call.argument<String>("uri")
+                        if (uriText.isNullOrBlank()) {
+                            result.error("OPEN_FAILED", "uri missing", null)
+                        } else {
+                            val uri = Uri.parse(uriText)
+                            readPdfAsync(uri, displayName(uri)) { payload ->
+                                if (payload == null) result.error(
+                                    "OPEN_FAILED",
+                                    "Phone file could not be opened. It may have been moved or deleted.",
+                                    null)
+                                else result.success(payload)
+                            }
+                        }
+                    }
+                    "releaseUriPermission" -> {
+                        try {
+                            val uriText = call.argument<String>("uri")
+                            if (!uriText.isNullOrBlank()) {
+                                contentResolver.releasePersistableUriPermission(
+                                    Uri.parse(uriText),
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                            }
+                        } catch (_: Exception) {}
+                        result.success(true)
                     }
                     else -> result.notImplemented()
                 }
@@ -270,6 +355,7 @@ class MainActivity : FlutterFragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         val uri = viewPdfUri(intent) ?: return
+        takePersistable(uri, intent.flags)
         val name = displayName(uri)
         val channel = openWithChannel
         if (channel == null) {
@@ -284,8 +370,19 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    private fun takePersistable(uri: Uri, flags: Int) {
+        try {
+            val take = flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            if (take != 0) contentResolver.takePersistableUriPermission(uri, take)
+        } catch (_: Exception) {
+            // Some providers grant temporary access only; opening still works.
+        }
+    }
+
     private fun captureViewIntent(intent: Intent?) {
         val uri = viewPdfUri(intent) ?: return
+        takePersistable(uri, intent?.flags ?: 0)
         pendingPdfUri = uri
         pendingPdfName = displayName(uri)
     }
@@ -329,7 +426,9 @@ class MainActivity : FlutterFragmentActivity() {
                 if (bytes == null || bytes.isEmpty()) null
                 else mapOf(
                     "name" to (name ?: "document.pdf"),
-                    "bytes" to bytes
+                    "bytes" to bytes,
+                    "uri" to uri.toString(),
+                    "size" to bytes.size
                 )
             } catch (_: Exception) {
                 null

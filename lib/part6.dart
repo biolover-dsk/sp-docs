@@ -21,11 +21,21 @@ class LibEntry {
   String folder;
   bool deleted;
   int date;
+  String uri; // Persistable content:// URI for a phone file outside the app.
+  int size;
   LibEntry(this.name, this.path,
-      {this.favorite = false, this.folder = '', this.deleted = false, this.date = 0});
+      {this.favorite = false,
+      this.folder = '',
+      this.deleted = false,
+      this.date = 0,
+      this.uri = '',
+      this.size = 0});
+  bool get isExternal => uri.startsWith('content://');
+  String get key => isExternal ? uri : path;
   Map<String, dynamic> toJson() => {
         'name': name, 'path': path, 'favorite': favorite,
-        'folder': folder, 'deleted': deleted, 'date': date
+        'folder': folder, 'deleted': deleted, 'date': date,
+        'uri': uri, 'size': size
       };
   factory LibEntry.fromJson(Map<String, dynamic> j) => LibEntry(
         j['name'] ?? '', j['path'] ?? '',
@@ -33,6 +43,8 @@ class LibEntry {
         folder: j['folder'] ?? '',
         deleted: j['deleted'] == true,
         date: (j['date'] ?? 0) as int,
+        uri: j['uri'] ?? '',
+        size: (j['size'] ?? 0) as int,
       );
 }
 
@@ -54,7 +66,7 @@ class Library {
       if (await f.exists()) {
         for (final j in jsonDecode(await f.readAsString()) as List) {
           final e = LibEntry.fromJson(Map<String, dynamic>.from(j));
-          entries[e.path] = e;
+          entries[e.key] = e;
         }
       }
     } catch (_) {}
@@ -72,10 +84,45 @@ class Library {
       }
     }
     final list = entries.values
-        .where((e) => File(e.path).existsSync())
+        .where((e) => e.isExternal || File(e.path).existsSync())
         .toList()
       ..sort((a, b) => b.date.compareTo(a.date));
     return list;
+  }
+
+  /// Remember a document that stays in phone storage. Only its
+  /// persistable content URI is stored; the file is never copied.
+  static Future<void> rememberExternal(
+      String name, String uri, int size) async {
+    if (!uri.startsWith('content://')) return;
+    final list = await load();
+    final old = list.where((e) => e.uri == uri).firstOrNull;
+    list.removeWhere((e) => e.uri == uri);
+    list.insert(
+        0,
+        LibEntry(name, '',
+            favorite: old?.favorite ?? false,
+            folder: old?.folder ?? '',
+            date: DateTime.now().millisecondsSinceEpoch,
+            uri: uri,
+            size: size));
+    await save(list);
+  }
+
+  /// Home delete: app-owned files are deleted; a phone file is only
+  /// forgotten (its original in phone storage is never touched).
+  static Future<void> deleteFromHome(LibEntry entry) async {
+    if (!entry.isExternal && entry.path.isNotEmpty) {
+      final docs = await getApplicationDocumentsDirectory();
+      final file = File(entry.path);
+      // Only delete files the app itself owns.
+      if (entry.path.startsWith('${docs.path}/') && await file.exists()) {
+        await file.delete();
+      }
+    }
+    final list = await load();
+    list.removeWhere((e) => e.key == entry.key);
+    await save(list);
   }
 
   static Future<void> save(List<LibEntry> list) async {
@@ -237,8 +284,9 @@ class _LibraryToolState extends State<LibraryTool> {
                     child: ListTile(
                       leading: const Icon(Icons.picture_as_pdf, color: Colors.red, size: 32),
                       title: Text(e.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                      subtitle: Text(e.folder.isEmpty ? 'PDF file' : '📁 ${e.folder}'),
+                      subtitle: Text(e.isExternal ? 'Phone file' : (e.folder.isEmpty ? 'PDF file' : '📁 ${e.folder}')),
                       onTap: () async {
+                        if (e.isExternal) return;
                         showActionFeedback(context, FeedbackKind.open, big: false);
                         await Share.shareXFiles([XFile(e.path)]);
                       },

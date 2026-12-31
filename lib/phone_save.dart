@@ -94,3 +94,41 @@ Future<String?> saveBytesViaPicker(String name, Uint8List bytes) async {
     return saveBytesToDownloads(name, bytes);
   }
 }
+
+
+class PickedDocument {
+  final String name;
+  final String uri;
+  final Uint8List bytes;
+  const PickedDocument(this.name, this.uri, this.bytes);
+}
+
+/// Native ACTION_OPEN_DOCUMENT picker. Unlike file_selector, it asks
+/// Android for a persistable URI grant, so Recent can reopen the same
+/// phone file later without copying it into the app.
+Future<PickedDocument?> pickDocumentNative() async {
+  final data = await _channel.invokeMapMethod<String, dynamic>('pickDocument');
+  if (data == null) return null;
+  final bytes = data['bytes'];
+  if (bytes is! Uint8List) throw 'Picked file could not be read';
+  return PickedDocument(
+      (data['name'] as String?) ?? 'document.pdf',
+      (data['uri'] as String?) ?? '',
+      bytes);
+}
+
+Future<Uint8List> readUriBytes(String uri) async {
+  final data = await _channel
+      .invokeMapMethod<String, dynamic>('readUri', {'uri': uri});
+  final bytes = data?['bytes'];
+  if (bytes is! Uint8List || bytes.isEmpty) {
+    throw 'This phone file could not be opened. It may have been moved or deleted.';
+  }
+  return bytes;
+}
+
+Future<void> releaseUriPermission(String uri) async {
+  try {
+    await _channel.invokeMethod('releaseUriPermission', {'uri': uri});
+  } catch (_) {}
+}

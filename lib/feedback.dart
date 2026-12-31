@@ -48,7 +48,7 @@ Future<void> playFeedbackSound(FeedbackKind kind) async {
   if (SoundSettings.muted.value || !AppSettings.soundOn.value) return;
   try {
     await _player.stop();
-    await _player.play(AssetSource('sounds/${kind == FeedbackKind.importFile ? 'import' : kind.name}.wav'));
+    await _player.play(AssetSource('sounds/${kind == FeedbackKind.importFile ? 'import' : kind.name}.ogg'));
   } catch (_) {
     // Sound na chale to app rukna nahi chahiye.
   }

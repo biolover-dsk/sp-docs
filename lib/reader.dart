@@ -41,6 +41,7 @@ import 'dart:typed_data';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:image/image.dart' as img;
 import 'package:image_picker/image_picker.dart';
@@ -177,7 +178,11 @@ class _ReaderDashboardState extends State<ReaderDashboard> {
 
   Future<void> _openEntry(LibEntry e) async {
     try {
-      final bytes = await File(e.path).readAsBytes();
+      final bytes =
+          e.isExternal ? await readUriBytes(e.uri) : await File(e.path).readAsBytes();
+      if (e.isExternal) {
+        await Library.rememberExternal(e.name, e.uri, bytes.length);
+      }
       if (!mounted) return;
       showActionFeedback(context, FeedbackKind.open,
           message: 'Opening PDF', big: false);
@@ -187,11 +192,27 @@ class _ReaderDashboardState extends State<ReaderDashboard> {
           builder: (_) => ReaderScreen(
             initialBytes: bytes,
             initialName: e.name,
-            originalPath: e.path,
+            originalPath: e.isExternal ? e.uri : e.path,
           ),
         ),
       );
       _refresh();
+    } catch (err) {
+      if (mounted) await showError(context, err);
+    }
+  }
+
+  Future<void> _deleteEntry(LibEntry e) async {
+    try {
+      await Library.deleteFromHome(e);
+      if (e.isExternal) await releaseUriPermission(e.uri);
+      if (!mounted) return;
+      setState(() => _all.removeWhere((x) => x.key == e.key));
+      showActionFeedback(context, FeedbackKind.delete,
+          message: e.isExternal
+              ? 'Removed from Recent'
+              : 'Deleted',
+          big: false);
     } catch (err) {
       if (mounted) await showError(context, err);
     }
@@ -210,14 +231,19 @@ class _ReaderDashboardState extends State<ReaderDashboard> {
   }
 
   Widget _entryTile(LibEntry e) {
-    int size = 0;
-    try {
-      size = File(e.path).lengthSync();
-    } catch (_) {}
+    int size = e.size;
+    if (!e.isExternal) {
+      try {
+        size = File(e.path).lengthSync();
+      } catch (_) {}
+    }
     final date = e.date > 0
         ? DateTime.fromMillisecondsSinceEpoch(e.date)
         : null;
-    return Card(
+    return _SwipeDeleteTile(
+      key: ValueKey('home-${e.key}'),
+      onDelete: () => _deleteEntry(e),
+      child: Card(
       child: ListTile(
         leading: Container(
           width: 46,
@@ -233,6 +259,7 @@ class _ReaderDashboardState extends State<ReaderDashboard> {
           if (size > 0) _fmtBytes(size),
           if (date != null)
             '${date.day}/${date.month}/${date.year}',
+          if (e.isExternal) 'Phone file',
           if (e.folder.isNotEmpty) e.folder,
         ].join('  ·  ')),
         trailing: IconButton(
@@ -244,6 +271,7 @@ class _ReaderDashboardState extends State<ReaderDashboard> {
           onPressed: () => _toggleFavorite(e),
         ),
         onTap: () => _openEntry(e),
+      ),
       ),
     );
   }
@@ -360,6 +388,70 @@ class _ReaderDashboardState extends State<ReaderDashboard> {
               ],
             ],
           ),
+    );
+  }
+}
+
+/// Left swipe reveals a Delete button underneath; tapping Delete
+/// removes the entry. A plain swipe alone never deletes anything.
+class _SwipeDeleteTile extends StatefulWidget {
+  final Widget child;
+  final VoidCallback onDelete;
+  const _SwipeDeleteTile(
+      {super.key, required this.child, required this.onDelete});
+  @override
+  State<_SwipeDeleteTile> createState() => _SwipeDeleteTileState();
+}
+
+class _SwipeDeleteTileState extends State<_SwipeDeleteTile> {
+  double _dx = 0;
+  static const _reveal = 92.0;
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(18),
+      child: Stack(children: [
+        Positioned.fill(
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: SizedBox(
+              width: _reveal,
+              height: double.infinity,
+              child: Material(
+                color: const Color(0xFFE63946),
+                child: InkWell(
+                  onTap: widget.onDelete,
+                  child: const Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.delete, color: Colors.white),
+                      SizedBox(height: 3),
+                      Text('Delete',
+                          style: TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w700)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onHorizontalDragUpdate: (d) => setState(
+              () => _dx = (_dx + d.delta.dx).clamp(-_reveal, 0.0)),
+          onHorizontalDragEnd: (d) => setState(
+              () => _dx = (_dx < -_reveal / 2 || (d.primaryVelocity ?? 0) < -250)
+                  ? -_reveal
+                  : 0),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            transform: Matrix4.translationValues(_dx, 0, 0),
+            child: widget.child,
+          ),
+        ),
+      ]),
     );
   }
 }
@@ -750,6 +842,34 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   Future<void> _pickPdf() async {
+    // Native SAF picker first: it returns a persistable content URI,
+    // so this phone file appears in Recent and reopens from its real
+    // location later (no copy inside the app).
+    try {
+      final picked = await pickDocumentNative();
+      if (picked == null) return;
+      await Library.rememberExternal(
+          picked.name, picked.uri, picked.bytes.length);
+      if (sniffExtension(picked.bytes, picked.name) != 'pdf') {
+        if (!mounted) return;
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) =>
+                OfficeReaderScreen(bytes: picked.bytes, name: picked.name),
+          ),
+        );
+        return;
+      }
+      _originalPath = picked.uri.isEmpty ? null : picked.uri;
+      await _load(picked.bytes, picked.name);
+      return;
+    } on MissingPluginException {
+      // Non-Android fallback below.
+    } catch (e) {
+      if (mounted) await showError(context, e);
+      return;
+    }
     final file = await openFile(
       acceptedTypeGroups: const [
         XTypeGroup(label: 'Documents', extensions: [
@@ -4964,7 +5084,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
     try {
       final bytes = await _buildEditedBytes();
-      await File(path).writeAsBytes(bytes, flush: true);
+      await writeToPickedLocation(path, bytes);
       // The edits are now part of the file: reload cleanly so overlays
       // are not drawn twice, and drop the persisted annotation copy.
       try {

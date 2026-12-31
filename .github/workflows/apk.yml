@@ -36,11 +36,11 @@ jobs:
           for d, s in sizes.items():
               out = pathlib.Path(f'android/app/src/main/res/mipmap-{d}')
               out.mkdir(parents=True, exist_ok=True)
-              src.resize((s, s), Image.LANCZOS).save(out/'ic_launcher.png', optimize=True)
-              src.resize((s, s), Image.LANCZOS).save(out/'ic_launcher_round.png', optimize=True)
+              src.resize((s, s), Image.LANCZOS).quantize(colors=256, method=Image.MEDIANCUT).save(out/'ic_launcher.png', optimize=True)
+              src.resize((s, s), Image.LANCZOS).quantize(colors=256, method=Image.MEDIANCUT).save(out/'ic_launcher_round.png', optimize=True)
               # Adaptive icon: 108dp canvas (2.25x), foreground inset, background full
               a = int(s * 2.25)
-              src.resize((a, a), Image.LANCZOS).save(out/'ic_launcher_background.png', optimize=True)
+              src.resize((a, a), Image.LANCZOS).quantize(colors=256, method=Image.MEDIANCUT).save(out/'ic_launcher_background.png', optimize=True)
               fg = Image.new('RGBA', (a, a), (0, 0, 0, 0))
               inner = int(a * 0.72)
               fg.paste(src.resize((inner, inner), Image.LANCZOS), ((a-inner)//2, (a-inner)//2))
@@ -61,8 +61,13 @@ jobs:
           python3 - <<'PYEOF2'
           from PIL import Image
           sp = Image.open('assets/splash.png').convert('RGB')
+          sp.thumbnail((720, 1280), Image.LANCZOS)
           for d in ('drawable','drawable-v21'):
-              sp.save(f'android/app/src/main/res/{d}/launch_image.png', optimize=True)
+              # Same resource name, JPEG instead of a 377 KB stored PNG.
+              sp.save(f'android/app/src/main/res/{d}/launch_image.jpg',
+                      quality=84, optimize=True, progressive=False)
+              png = pathlib.Path(f'android/app/src/main/res/{d}/launch_image.png')
+              if png.exists(): png.unlink()
           print('Splash optimized')
           PYEOF2
           python3 - <<'EOF'

@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'feedback.dart';
 import 'office_reader.dart';
+import 'part6.dart' show Library;
 import 'part8.dart';
 import 'reader.dart';
 import 'resume.dart';
@@ -156,6 +157,7 @@ class _MainShellState extends State<MainShell> {
     if (!mounted || data is! Map) return;
     final bytes = data['bytes'];
     final name = data['name'];
+    final uri = data['uri'];
     if (bytes is! Uint8List || bytes.isEmpty) return;
     _incomingOpened = true;
     // Post-frame: getInitialPdf can reply before the first frame on
@@ -164,10 +166,13 @@ class _MainShellState extends State<MainShell> {
       if (!mounted) return;
       final fileName =
           name is String && name.isNotEmpty ? name : 'document.pdf';
+      if (uri is String && uri.startsWith('content://')) {
+        Library.rememberExternal(fileName, uri, bytes.length);
+      }
       Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => sniffExtension(bytes, fileName) == 'pdf'
-              ? ReaderScreen(initialBytes: bytes, initialName: fileName)
+              ? ReaderScreen(initialBytes: bytes, initialName: fileName, originalPath: uri is String ? uri : null)
               : OfficeReaderScreen(bytes: bytes, name: fileName),
         ),
       );
