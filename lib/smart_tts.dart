@@ -30,10 +30,11 @@ class TtsLine {
 
 class _Seg {
   final String text;
-  final bool hindi;
+  final String lang; // hi-IN, en-IN, bn-IN, ta-IN, ... (auto per run)
   final bool heading;
   final int pauseAfterMs;
-  const _Seg(this.text, this.hindi, this.heading, this.pauseAfterMs);
+  const _Seg(this.text, this.lang, this.heading, this.pauseAfterMs);
+  bool get hindi => lang.startsWith('hi');
 }
 
 class SmartTts {
@@ -44,6 +45,7 @@ class SmartTts {
   double? _rate;
   double? _pitch;
   bool _voiceTried = false;
+  final Map<String, Map<String, String>> _voices = {};
 
   bool get stopped => _stop;
 
@@ -78,6 +80,7 @@ class SmartTts {
       await _tts.awaitSpeakCompletion(true);
     } catch (_) {}
     await _pickVoices();
+    _lang = null; // force voice+language apply on first segment
     for (var i = 0; i < segs.length; i++) {
       if (_stop) break;
       while (_paused && !_stop) {
@@ -85,11 +88,18 @@ class SmartTts {
       }
       if (_stop) break;
       final s = segs[i];
-      final lang = s.hindi ? 'hi-IN' : 'en-IN';
+      final lang = s.lang;
       if (_lang != lang) {
+        // Switch BOTH language and voice. Pinning only a Hindi voice
+        // (old behaviour) made the Hindi voice spell English words
+        // letter by letter even after setLanguage('en-IN').
         try {
           final ok = await _tts.setLanguage(lang);
-          if (ok != 1 && !s.hindi) await _tts.setLanguage('en-US');
+          if (ok != 1 && lang.startsWith('en')) {
+            await _tts.setLanguage('en-US');
+          }
+          final v = _voices[lang] ?? _voices[lang.split('-').first];
+          if (v != null) await _tts.setVoice(v);
         } catch (_) {}
         _lang = lang;
       }
@@ -139,14 +149,23 @@ class SmartTts {
     try {
       final voices = await _tts.getVoices;
       if (voices is List) {
-        // Prefer an on-device Hindi voice so Hindi works offline.
         for (final v in voices) {
-          if (v is Map && '${v['locale']}'.startsWith('hi')) {
-            await _tts.setVoice({
-              'name': '${v['name']}',
-              'locale': '${v['locale']}',
-            });
-            break;
+          if (v is! Map) continue;
+          final locale = '${v['locale']}'.replaceAll('_', '-');
+          final name = '${v['name']}';
+          if (locale.isEmpty || name.isEmpty) continue;
+          final entry = {'name': name, 'locale': locale};
+          // Prefer exact Indian locale, then any voice of that language.
+          // Prefer on-device (non-network) voices so it works offline.
+          final network = '${v['networkConnectionRequired']}' == 'true' ||
+              name.toLowerCase().contains('network');
+          for (final key in [locale, locale.split('-').first]) {
+            final cur = _voices[key];
+            if (cur == null ||
+                (!network &&
+                    cur['name']!.toLowerCase().contains('network'))) {
+              _voices[key] = entry;
+            }
           }
         }
       }
@@ -249,12 +268,20 @@ class SmartTts {
             : last
                 ? 450
                 : 180;
-        for (final piece in _splitScriptRuns(sentences[i])) {
-          final hindi = forceHindi ?? piece.$2;
-          final spoken = _normalizeForSpeech(piece.$1, hindi);
-          if (spoken.trim().length < 2) continue;
-          for (final chunk in _chunk(spoken)) {
-            segs.add(_Seg(chunk, hindi, heading, pause));
+        final pieces = _splitScriptRuns(sentences[i]);
+        for (var pi = 0; pi < pieces.length; pi++) {
+          final piece = pieces[pi];
+          final lang = forceHindi == null
+              ? piece.$2
+              : (forceHindi ? 'hi-IN' : 'en-IN');
+          final spoken = _normalizeForSpeech(piece.$1, lang.startsWith('hi'));
+          if (spoken.trim().isEmpty) continue;
+          final chunks = _chunk(spoken);
+          for (var ci = 0; ci < chunks.length; ci++) {
+            // Pause only at the real sentence end, not at every
+            // language switch inside the sentence.
+            final isLast = pi == pieces.length - 1 && ci == chunks.length - 1;
+            segs.add(_Seg(chunks[ci], lang, heading, isLast ? pause : 0));
           }
         }
       }
@@ -283,40 +310,58 @@ class SmartTts {
     return out.isEmpty ? [s] : out;
   }
 
-  /// Split a mixed Hindi/English sentence into script runs so each
-  /// part gets its own voice. Short runs (<3 words) stay with the
-  /// surrounding language to avoid voice flip-flopping.
-  List<(String, bool)> _splitScriptRuns(String s) {
-    final words = s.split(' ');
-    bool wordHindi(String w) => RegExp(r'[ऀ-ॿ]').hasMatch(w);
-    final deva = words.where(wordHindi).length;
-    final latin = words.where((w) => RegExp(r'[A-Za-z]').hasMatch(w)).length;
-    if (deva == 0) return [(s, false)];
-    if (latin == 0) return [(s, true)];
-    if (deva < 3 || latin < 3) return [(s, deva >= latin)];
-    final runs = <(String, bool)>[];
-    var cur = <String>[];
-    bool? curHindi;
-    for (final w in words) {
-      final h = wordHindi(w)
-          ? true
-          : RegExp(r'[A-Za-z]').hasMatch(w)
-              ? false
-              : curHindi ?? (deva >= latin);
-      if (curHindi != null && h != curHindi && cur.length >= 3) {
-        runs.add((cur.join(' '), curHindi));
-        cur = [];
+  /// Split a mixed-language sentence into script runs so EVERY run,
+  /// even a single English word inside a Hindi sentence (or one Hindi
+  /// word inside English), is read by its own voice — never spelled
+  /// letter-by-letter by the wrong voice. Other Indian scripts
+  /// (Bengali, Punjabi, Gujarati, Tamil, ...) get their own locale too.
+  List<(String, String)> _splitScriptRuns(String s) {
+    String? scriptOf(int r) {
+      if (r >= 0x0900 && r <= 0x097F) return 'hi-IN'; // Devanagari
+      if (r >= 0x0980 && r <= 0x09FF) return 'bn-IN'; // Bengali
+      if (r >= 0x0A00 && r <= 0x0A7F) return 'pa-IN'; // Gurmukhi
+      if (r >= 0x0A80 && r <= 0x0AFF) return 'gu-IN'; // Gujarati
+      if (r >= 0x0B00 && r <= 0x0B7F) return 'or-IN'; // Odia
+      if (r >= 0x0B80 && r <= 0x0BFF) return 'ta-IN'; // Tamil
+      if (r >= 0x0C00 && r <= 0x0C7F) return 'te-IN'; // Telugu
+      if (r >= 0x0C80 && r <= 0x0CFF) return 'kn-IN'; // Kannada
+      if (r >= 0x0D00 && r <= 0x0D7F) return 'ml-IN'; // Malayalam
+      if (r >= 0x0600 && r <= 0x06FF) return 'ur-PK'; // Arabic/Urdu
+      if ((r >= 0x41 && r <= 0x5A) || (r >= 0x61 && r <= 0x7A) ||
+          (r >= 0xC0 && r <= 0x24F)) {
+        return 'en-IN'; // Latin
       }
-      curHindi = h;
-      cur.add(w);
+      if (r >= 0x0400 && r <= 0x04FF) return 'ru-RU';
+      if (r >= 0x0370 && r <= 0x03FF) return 'el-GR';
+      if (r >= 0x0590 && r <= 0x05FF) return 'he-IL';
+      if (r >= 0x0E00 && r <= 0x0E7F) return 'th-TH';
+      if (r >= 0x3040 && r <= 0x30FF) return 'ja-JP';
+      if (r >= 0x4E00 && r <= 0x9FFF) return 'zh-CN';
+      if (r >= 0xAC00 && r <= 0xD7AF) return 'ko-KR';
+      return null; // digits, punctuation, spaces: neutral
     }
-    if (cur.isNotEmpty) runs.add((cur.join(' '), curHindi ?? false));
-    // Merge tiny tail runs into the previous one.
-    if (runs.length > 1 && runs.last.$1.split(' ').length < 3) {
-      final tail = runs.removeLast();
-      final prev = runs.removeLast();
-      runs.add(('${prev.$1} ${tail.$1}', prev.$2));
+
+    final runs = <(String, String)>[];
+    var buf = StringBuffer();
+    String? cur;
+    void flush() {
+      final t = buf.toString().trim();
+      if (t.isNotEmpty && cur != null) runs.add((t, cur!));
+      buf = StringBuffer();
     }
+
+    for (final r in s.runes) {
+      final sc = scriptOf(r);
+      if (sc != null && cur != null && sc != cur) {
+        flush();
+        cur = sc;
+      }
+      cur ??= sc;
+      buf.writeCharCode(r);
+    }
+    flush();
+    if (runs.isEmpty) return [(s, 'en-IN')];
+    // Neutral-only tail (punctuation) merges into previous run.
     return runs;
   }
 
@@ -401,7 +446,9 @@ class SmartTts {
     });
     t = t.replaceAll(RegExp(r'\s+'), ' ').trim();
     t = t.replaceAll(RegExp(r'(,\s*){2,}'), ', ');
-    if (t.isNotEmpty && !RegExp(r'[।\.\?\!]$').hasMatch(t)) t = '$t।';
+    if (t.isNotEmpty && !RegExp(r'[।\.\?\!]$').hasMatch(t)) {
+      t = hindi ? '$t।' : '$t.';
+    }
     return t;
   }
 

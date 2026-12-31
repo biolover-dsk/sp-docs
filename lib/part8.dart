@@ -807,7 +807,7 @@ class _ReadAloudToolState extends State<ReadAloudTool> {
   String text = '';
   String name = '';
   bool playing = false;
-  bool? hindi; // null = auto Hindi + English
+  bool? hindi; // null = auto language
   int _chunk = 0;
   List<String> _chunks = [];
 
@@ -925,7 +925,7 @@ class _ReadAloudToolState extends State<ReadAloudTool> {
               spacing: 8,
               children: [
                 ChoiceChip(
-                  label: const Text('Auto Hindi + English'),
+                  label: const Text('Auto language (Hindi/English/other)'),
                   selected: hindi == null,
                   onSelected: (_) => setState(() => hindi = null),
                 ),

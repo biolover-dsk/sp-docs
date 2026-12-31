@@ -783,7 +783,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // TTS
   final FlutterTts _tts = FlutterTts();
   final SmartTts _smartTts = SmartTts();
-  bool? _ttsHindi; // null = auto Hindi/English per segment
+  bool? _ttsHindi; // null = auto language per word/segment
   double _ttsRate = 0.48;
   bool _ttsPlaying = false;
   bool _ttsStop = false;
@@ -4338,7 +4338,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
             children: [
               Wrap(spacing: 8, children: [
                 ChoiceChip(
-                  label: const Text('Auto Hindi + English'),
+                  label: const Text('Auto language (Hindi/English/other)'),
                   selected: _ttsHindi == null,
                   onSelected: (_) {
                     setState(() => _ttsHindi = null);
