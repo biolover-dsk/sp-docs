@@ -616,6 +616,7 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
   Set<int> _bookmarks = {};
   bool _speaking = false;
   final FlutterTts _tts = FlutterTts();
+  final SmartTts _smartTts = SmartTts();
 
   String get _key =>
       'office_bm_${widget.name}_${widget.bytes.length}'.replaceAll(RegExp(r'[^\w]'), '_');
@@ -644,6 +645,7 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
 
   @override
   void dispose() {
+    _smartTts.stop();
     _tts.stop();
     _ctrl.dispose();
     super.dispose();
@@ -702,21 +704,18 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
 
   Future<void> _speak() async {
     if (_speaking) {
+      await _smartTts.stop();
       await _tts.stop();
       if (mounted) setState(() => _speaking = false);
       return;
     }
     final text = _doc!.pages[_page].text.trim();
     if (text.isEmpty) return;
-    final hindi = RegExp(r'[ऀ-ॿ]').hasMatch(text);
-    try {
-      await _tts.setLanguage(hindi ? 'hi-IN' : 'en-IN');
-    } catch (_) {}
-    await _tts.setSpeechRate(0.48);
     setState(() => _speaking = true);
     showActionFeedback(context, FeedbackKind.open,
         message: 'Reading aloud', big: false);
-    await _tts.speak(text.length > 3500 ? text.substring(0, 3500) : text);
+    await _smartTts.speakText(text);
+    if (mounted) setState(() => _speaking = false);
   }
 
   Future<void> _share() async {

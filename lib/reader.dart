@@ -58,6 +58,7 @@ import 'reader/thumbnails.dart';
 import 'resume.dart';
 import 'part6.dart' show Library, LibEntry;
 import 'settings.dart';
+import 'smart_tts.dart';
 import 'text_clean.dart';
 import 'theme.dart';
 import 'utils.dart';
@@ -781,7 +782,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   // TTS
   final FlutterTts _tts = FlutterTts();
-  bool _ttsHindi = false;
+  final SmartTts _smartTts = SmartTts();
+  bool? _ttsHindi; // null = auto Hindi/English per segment
   double _ttsRate = 0.48;
   bool _ttsPlaying = false;
   bool _ttsStop = false;
@@ -823,6 +825,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _thumbs?.dispose();
     _autoTimer?.cancel();
     _ttsStop = true;
+    _smartTts.stop();
     _tts.stop();
     _pageCtrl.dispose();
     _pairCtrl.dispose();
@@ -4264,42 +4267,61 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   // ----- read aloud (TTS) -----
 
-  List<String> _ttsChunks(String s) {
-    final out = <String>[];
-    var rest = s.replaceAll(RegExp(r'\s+'), ' ').trim();
-    while (rest.length > 350) {
-      var cut = rest.lastIndexOf('. ', 350);
-      if (cut < 100) cut = rest.lastIndexOf(' ', 350);
-      if (cut < 100) cut = 350;
-      out.add(rest.substring(0, cut + 1));
-      rest = rest.substring(cut + 1).trim();
-    }
-    if (rest.isNotEmpty) out.add(rest);
-    return out;
+  /// Styled lines of one page (font size + bold) so headings can be
+  /// read like headings. Falls back to plain page text.
+  List<TtsLine> _styledLines(int shownPage) {
+    if (shownPage < 0 || shownPage >= _pageCount) return const [];
+    final orig = _pages[shownPage].orig;
+    if (orig == null || _doc == null) return const [];
+    try {
+      final lines = PdfTextExtractor(_doc!)
+          .extractTextLines(startPageIndex: orig, endPageIndex: orig);
+      final out = <TtsLine>[];
+      for (final l in lines) {
+        var bold = false;
+        try {
+          final dynamic d = l;
+          final style = '${d.fontStyle ?? ''}'.toLowerCase();
+          final name = '${d.fontName ?? ''}'.toLowerCase();
+          bold = style.contains('bold') || name.contains('bold');
+        } catch (_) {}
+        out.add(TtsLine(l.text, fontSize: l.fontSize, bold: bold));
+      }
+      if (out.any((l) => l.text.trim().isNotEmpty)) return out;
+    } catch (_) {}
+    return [for (final l in _pageText(shownPage).split('\n')) TtsLine(l)];
   }
 
   Future<void> _speak(String text) async {
-    final chunks = _ttsChunks(text);
-    if (chunks.isEmpty) {
+    await _speakLines([for (final l in text.split('\n')) TtsLine(l)]);
+  }
+
+  Future<void> _speakLines(List<TtsLine> lines) async {
+    if (_smartTts.segmentCount(lines, forceHindi: _ttsHindi) == 0) {
       _toast(context, 'No text to read on this page');
       return;
     }
-    await _tts.stop();
-    try {
-      await _tts.awaitSpeakCompletion(true);
-    } catch (_) {}
-    await _tts.setLanguage(_ttsHindi ? 'hi-IN' : 'en-US');
-    await _tts.setSpeechRate(_ttsRate);
+    await _smartTts.stop();
     _ttsStop = false;
     if (mounted) setState(() => _ttsPlaying = true);
     showActionFeedback(context, FeedbackKind.open,
         message: 'Reading aloud', big: false);
-    for (final chunk in chunks) {
-      if (_ttsStop) break;
-      final r = await _tts.speak(chunk);
-      if (r != 1) break;
-    }
+    await _smartTts.speakLines(lines,
+        baseRate: _ttsRate, forceHindi: _ttsHindi);
     if (mounted) setState(() => _ttsPlaying = false);
+  }
+
+  Future<void> _speakAllPages() async {
+    final lines = <TtsLine>[];
+    var chars = 0;
+    for (var i = 0; i < _pageCount && chars < 60000; i++) {
+      final pageLines = _styledLines(i);
+      lines.addAll(pageLines);
+      lines.add(const TtsLine(''));
+      chars += pageLines.fold(0, (a, l) => a + l.text.length);
+      if (i % 8 == 7) await Future<void>.delayed(Duration.zero);
+    }
+    await _speakLines(lines);
   }
 
   Future<void> _ttsSheet() async {
@@ -4316,8 +4338,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
             children: [
               Wrap(spacing: 8, children: [
                 ChoiceChip(
+                  label: const Text('Auto Hindi + English'),
+                  selected: _ttsHindi == null,
+                  onSelected: (_) {
+                    setState(() => _ttsHindi = null);
+                    setLocal(() {});
+                  },
+                ),
+                ChoiceChip(
                   label: const Text('English voice'),
-                  selected: !_ttsHindi,
+                  selected: _ttsHindi == false,
                   onSelected: (_) {
                     setState(() => _ttsHindi = false);
                     setLocal(() {});
@@ -4325,7 +4355,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 ),
                 ChoiceChip(
                   label: const Text('Hindi voice'),
-                  selected: _ttsHindi,
+                  selected: _ttsHindi == true,
                   onSelected: (_) {
                     setState(() => _ttsHindi = true);
                     setLocal(() {});
@@ -4354,7 +4384,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
               FilledButton.icon(
                 onPressed: () {
                   Navigator.pop(ctx);
-                  _speak(_pageText(_current));
+                  _speakLines(_styledLines(_current));
                 },
                 icon: const Icon(Icons.play_arrow),
                 label: Text('Read current page (${_current + 1})'),
@@ -4363,7 +4393,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
               OutlinedButton.icon(
                 onPressed: () async {
                   Navigator.pop(ctx);
-                  _speak(await _allText(maxChars: 40000));
+                  await _speakAllPages();
                 },
                 icon: const Icon(Icons.playlist_play),
                 label: const Text('Read all pages'),
@@ -4372,6 +4402,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
               TextButton.icon(
                 onPressed: () async {
                   _ttsStop = true;
+                  await _smartTts.stop();
                   await _tts.stop();
                   if (mounted) setState(() => _ttsPlaying = false);
                   if (ctx.mounted) Navigator.pop(ctx);
@@ -4983,6 +5014,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                             onPressed: () async {
                               if (_ttsPlaying) {
                                 _ttsStop = true;
+                                await _smartTts.stop();
                                 await _tts.stop();
                                 if (mounted) {
                                   setState(() => _ttsPlaying = false);

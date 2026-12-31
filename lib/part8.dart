@@ -15,6 +15,7 @@ import 'errors.dart';
 import 'feedback.dart';
 import 'phone_save.dart';
 import 'settings.dart';
+import 'smart_tts.dart';
 import 'text_clean.dart';
 import 'theme.dart';
 import 'utils.dart';
@@ -628,7 +629,7 @@ class OcrTool extends StatefulWidget {
 class _OcrToolState extends State<OcrTool> {
   String text = '';
   bool busy = false;
-  bool hindi = true;
+  bool? hindi; // null = auto Hindi + English
 
   Future<void> _run(ImageSource source) async {
     try {
@@ -801,6 +802,8 @@ class ReadAloudTool extends StatefulWidget {
 
 class _ReadAloudToolState extends State<ReadAloudTool> {
   final _tts = FlutterTts();
+  final _smartTts = SmartTts();
+  List<TtsLine> _lines = [];
   String text = '';
   String name = '';
   bool playing = false;
@@ -810,6 +813,7 @@ class _ReadAloudToolState extends State<ReadAloudTool> {
 
   @override
   void dispose() {
+    _smartTts.stop();
     _tts.stop();
     super.dispose();
   }
@@ -821,8 +825,20 @@ class _ReadAloudToolState extends State<ReadAloudTool> {
     try {
       final bytes = await file.readAsBytes();
       final doc = PdfDocument(inputBytes: bytes);
-      final extracted =
-          cleanExtractedText(PdfTextExtractor(doc).extractText());
+      final extractor = PdfTextExtractor(doc);
+      final extracted = cleanExtractedText(extractor.extractText());
+      final styled = <TtsLine>[];
+      try {
+        for (final l in extractor.extractTextLines()) {
+          var bold = false;
+          try {
+            final dynamic d = l;
+            bold = '${d.fontStyle ?? ''}'.toLowerCase().contains('bold') ||
+                '${d.fontName ?? ''}'.toLowerCase().contains('bold');
+          } catch (_) {}
+          styled.add(TtsLine(l.text, fontSize: l.fontSize, bold: bold));
+        }
+      } catch (_) {}
       doc.dispose();
       if (extracted.trim().isEmpty) {
         if (mounted) {
@@ -834,7 +850,11 @@ class _ReadAloudToolState extends State<ReadAloudTool> {
       setState(() {
         text = extracted;
         name = file.name;
-        _chunks = _split(extracted);
+        _lines = styled.isNotEmpty
+            ? styled
+            : [for (final l in extracted.split('\n')) TtsLine(l)];
+        _chunks = List.filled(
+            _smartTts.segmentCount(_lines, forceHindi: hindi), '');
         _chunk = 0;
       });
       showActionFeedback(context, FeedbackKind.text,
@@ -859,26 +879,25 @@ class _ReadAloudToolState extends State<ReadAloudTool> {
   }
 
   Future<void> _play() async {
-    if (_chunks.isEmpty) return;
-    await _tts.setLanguage(hindi ? 'hi-IN' : 'en-US');
-    await _tts.setSpeechRate(0.48);
+    if (_lines.isEmpty) return;
     setState(() => playing = true);
     showActionFeedback(context, FeedbackKind.open, big: false);
-    while (playing && _chunk < _chunks.length) {
-      final r = await _tts.speak(_chunks[_chunk]);
-      if (r != 1) break;
-      _chunk++;
+    await _smartTts.speakLines(_lines, forceHindi: hindi,
+        onProgress: (done, total) {
+      _chunk = done;
+      if (_chunks.length != total) _chunks = List.filled(total, '');
       if (mounted) setState(() {});
-    }
+    });
     if (mounted) setState(() => playing = false);
   }
 
   Future<void> _pause() async {
-    await _tts.pause();
+    await _smartTts.pause();
     setState(() => playing = false);
   }
 
   Future<void> _stop() async {
+    await _smartTts.stop();
     await _tts.stop();
     setState(() {
       playing = false;
@@ -902,17 +921,22 @@ class _ReadAloudToolState extends State<ReadAloudTool> {
                   : name),
             ),
             const SizedBox(height: 12),
-            Row(
+            Wrap(
+              spacing: 8,
               children: [
                 ChoiceChip(
+                  label: const Text('Auto Hindi + English'),
+                  selected: hindi == null,
+                  onSelected: (_) => setState(() => hindi = null),
+                ),
+                ChoiceChip(
                   label: const Text('Hindi voice'),
-                  selected: hindi,
+                  selected: hindi == true,
                   onSelected: (_) => setState(() => hindi = true),
                 ),
-                const SizedBox(width: 8),
                 ChoiceChip(
                   label: const Text('English voice'),
-                  selected: !hindi,
+                  selected: hindi == false,
                   onSelected: (_) => setState(() => hindi = false),
                 ),
               ],
