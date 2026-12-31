@@ -4194,15 +4194,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
     try {
       final bytes = await _buildEditedBytes();
       final suggested = '${safeName(_baseName(_name))}-edited.pdf';
-      final loc = await getSaveLocation(
-        acceptedTypeGroups: const [
-          XTypeGroup(label: 'PDF', extensions: ['pdf'])
-        ],
-        suggestedName: suggested,
-      );
-      if (loc != null) {
-        // loc.path is a content:// URI on Android, not a file path.
-        await writeToPickedLocation(loc.path, bytes);
+      // Native SAF picker (getSaveLocation is unimplemented on Android).
+      final savedUri = await saveBytesViaPicker(suggested, bytes);
+      if (savedUri != null) {
         if (mounted) {
           setState(() => _edited = false);
           showActionFeedback(context, FeedbackKind.save,

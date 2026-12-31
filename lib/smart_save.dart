@@ -691,31 +691,12 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
     }
     // Fallback: let the user pick the exact location (SAF). The picked
     // location is a content:// URI on Android, written natively.
-    if (files.length == 1) {
-      final name = files.first.path.split('/').last;
-      final ext = name.split('.').last;
-      final loc = await getSaveLocation(
-        acceptedTypeGroups: [
-          XTypeGroup(label: ext.toUpperCase(), extensions: [ext])
-        ],
-        suggestedName: name,
-      );
-      if (loc == null) return null;
-      await writeToPickedLocation(loc.path, await files.first.readAsBytes());
-      return 'Saved to phone storage';
-    }
+    // Native SAF picker (getSaveLocation is unimplemented on Android).
     var done = 0;
     for (final f in files) {
       final name = f.path.split('/').last;
-      final ext = name.split('.').last;
-      final loc = await getSaveLocation(
-        acceptedTypeGroups: [
-          XTypeGroup(label: ext.toUpperCase(), extensions: [ext])
-        ],
-        suggestedName: name,
-      );
-      if (loc == null) return done == 0 ? null : 'Saved $done files';
-      await writeToPickedLocation(loc.path, await f.readAsBytes());
+      final saved = await saveBytesViaPicker(name, await f.readAsBytes());
+      if (saved == null) return done == 0 ? null : 'Saved $done files';
       done++;
       _setProgress(done / files.length, 'Saved $done of ${files.length}');
     }

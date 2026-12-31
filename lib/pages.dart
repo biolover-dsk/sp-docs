@@ -5,6 +5,7 @@ import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 import 'feedback.dart';
+import 'settings.dart';
 import 'theme.dart';
 import 'utils.dart';
 
@@ -33,7 +34,38 @@ class _PagesToolState extends State<PagesTool> {
   String fileName = 'Pick a PDF';
   int total = 0;
   bool busy = false;
-  final Map<int, Uint8List> thumbs = {};
+  double? progress;
+  String progressLabel = '';
+
+  /// Lazy low-res thumbnails: only pages actually shown on screen are
+  /// rendered (max 2 at a time). Rendering all 90 pages up front with a
+  /// setState per page was freezing/ANR-ing the app.
+  final Map<int, Future<Uint8List?>> _thumbFutures = {};
+  int _thumbRunning = 0;
+
+  Future<Uint8List?> _thumbFor(int page) {
+    return _thumbFutures.putIfAbsent(page, () async {
+      final data = bytes;
+      if (data == null) return null;
+      // Simple concurrency gate (2 renders at a time).
+      while (_thumbRunning >= 2) {
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+        if (!mounted || bytes != data) return null;
+      }
+      _thumbRunning++;
+      try {
+        await for (final raster
+            in Printing.raster(data, pages: [page], dpi: 36)) {
+          return await raster.toPng();
+        }
+      } catch (_) {
+        return null;
+      } finally {
+        _thumbRunning--;
+      }
+      return null;
+    });
+  }
 
   /// Pages ka abhi ka order (original index).
   List<int> order = [];
@@ -57,7 +89,7 @@ class _PagesToolState extends State<PagesTool> {
         bytes = data;
         fileName = file.name;
         total = count;
-        thumbs.clear();
+        _thumbFutures.clear();
         order = List.generate(count, (i) => i);
         toDelete.clear();
         rotations.clear();
@@ -66,13 +98,7 @@ class _PagesToolState extends State<PagesTool> {
         showActionFeedback(context, FeedbackKind.page,
             message: '$count pages found');
       }
-      var i = 0;
-      await for (final page in Printing.raster(data, dpi: 55)) {
-        final png = await page.toPng();
-        if (!mounted) return;
-        final index = i++;
-        setState(() => thumbs[index] = png);
-      }
+      // Thumbnails render lazily as tiles scroll into view (_thumbFor).
     } catch (e) {
       if (mounted) {
         showActionFeedback(context, FeedbackKind.error);
@@ -92,16 +118,14 @@ class _PagesToolState extends State<PagesTool> {
   }
 
   void _toggleDelete(int page) {
+    // No animation/sound per tap: selecting many pages stays instant.
     setState(() {
-      if (toDelete.contains(page)) {
-        toDelete.remove(page);
-        showActionFeedback(context, FeedbackKind.tap, big: false);
-      } else {
-        toDelete.add(page);
-        showActionFeedback(context, FeedbackKind.delete, big: false);
-      }
+      if (!toDelete.remove(page)) toDelete.add(page);
     });
   }
+
+  void _selectAll() => setState(() => toDelete.addAll(order));
+  void _clearSelection() => setState(toDelete.clear);
 
   Future<void> save() async {
     if (bytes == null) return;
@@ -111,18 +135,50 @@ class _PagesToolState extends State<PagesTool> {
           message: 'You cannot remove every page');
       return;
     }
-    setState(() => busy = true);
+    setState(() {
+      busy = true;
+      progress = 0;
+      progressLabel = 'Preparing pages…';
+    });
     try {
+      // Let the progress UI paint before heavy work starts.
+      await Future<void>.delayed(const Duration(milliseconds: 50));
       final src = PdfDocument(inputBytes: bytes!);
       final out = PdfDocument();
-      copyPagesRotated(src, out, keep, rotations);
+      await copyPagesRotatedChunked(src, out, keep, rotations,
+          onProgress: (v) {
+        if (mounted) {
+          setState(() {
+            progress = v * 0.7;
+            progressLabel =
+                'Copying page ${(v * keep.length).ceil()} of ${keep.length}…';
+          });
+        }
+      });
       src.dispose();
+      if (AppSettings.watermarkOn.value) {
+        await addWatermarkChunked(out, onProgress: (v) {
+          if (mounted) {
+            setState(() {
+              progress = 0.7 + v * 0.2;
+              progressLabel = 'Adding watermark…';
+            });
+          }
+        });
+      }
+      if (mounted) {
+        setState(() {
+          progress = 0.92;
+          progressLabel = 'Finishing file…';
+        });
+      }
+      await Future<void>.delayed(Duration.zero);
       final name = switch (widget.mode) {
         PagesMode.manage => 'managed',
         PagesMode.deletePages => 'pages-deleted',
         PagesMode.rotate => 'rotated',
       };
-      final file = await writePdf(out, name);
+      final file = await writePdf(out, name, applyWatermark: false);
       if (!mounted) return;
       final kind = switch (widget.mode) {
         PagesMode.manage => FeedbackKind.success,
@@ -140,12 +196,17 @@ class _PagesToolState extends State<PagesTool> {
             .showSnackBar(SnackBar(content: Text('Error: $e')));
       }
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        setState(() {
+          busy = false;
+          progress = null;
+          progressLabel = '';
+        });
+      }
     }
   }
 
   Widget _thumb(int page, {double size = 54}) {
-    final img = thumbs[page];
     final angle = (rotations[page] ?? 0) * 3.14159265 / 180;
     return AnimatedRotation(
       turns: angle / (2 * 3.14159265),
@@ -158,11 +219,21 @@ class _PagesToolState extends State<PagesTool> {
           borderRadius: BorderRadius.circular(8),
           border: Border.all(color: const Color(0xFFE3D9F7)),
         ),
-        child: img != null
-            ? ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: Image.memory(img, fit: BoxFit.cover))
-            : const Icon(Icons.picture_as_pdf, color: Color(0xFFF15BB5)),
+        child: FutureBuilder<Uint8List?>(
+          future: _thumbFor(page),
+          builder: (context, snap) {
+            final img = snap.data;
+            if (img == null) {
+              return const Icon(Icons.picture_as_pdf,
+                  color: Color(0xFFF15BB5));
+            }
+            return ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.memory(img,
+                  fit: BoxFit.cover, cacheWidth: 220, gaplessPlayback: true),
+            );
+          },
+        ),
       ),
     );
   }
@@ -201,6 +272,45 @@ class _PagesToolState extends State<PagesTool> {
                       padding: const EdgeInsets.only(top: 10),
                       child: Text(_hint,
                           style: const TextStyle(color: kMuted, height: 1.4)),
+                    ),
+                  if (total > 0 && widget.mode == PagesMode.deletePages)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Row(
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: busy ? null : _selectAll,
+                            icon: const Icon(Icons.select_all, size: 18),
+                            label: const Text('Select all'),
+                          ),
+                          const SizedBox(width: 10),
+                          OutlinedButton.icon(
+                            onPressed: busy || toDelete.isEmpty
+                                ? null
+                                : _clearSelection,
+                            icon: const Icon(Icons.deselect, size: 18),
+                            label: const Text('Clear'),
+                          ),
+                          const Spacer(),
+                          Text('${toDelete.length} selected',
+                              style: const TextStyle(
+                                  color: kMuted,
+                                  fontWeight: FontWeight.w700)),
+                        ],
+                      ),
+                    ),
+                  if (busy && progress != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          LinearProgressIndicator(value: progress),
+                          const SizedBox(height: 6),
+                          Text(progressLabel,
+                              style: const TextStyle(color: kMuted)),
+                        ],
+                      ),
                     ),
                 ],
               ),
@@ -269,6 +379,7 @@ class _PagesToolState extends State<PagesTool> {
                           },
                         )
                       : GridView.builder(
+                          cacheExtent: 300,
                           padding: const EdgeInsets.all(16),
                           gridDelegate:
                               const SliverGridDelegateWithFixedCrossAxisCount(

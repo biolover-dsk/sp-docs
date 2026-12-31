@@ -180,15 +180,10 @@ Future<void> saveFileFlow(BuildContext context, File file) async {
   if (!context.mounted) return;
   try {
     if (choice == 'folder') {
-      final ext = name.contains('.') ? name.split('.').last : 'pdf';
-      final loc = await getSaveLocation(
-        acceptedTypeGroups: [XTypeGroup(label: ext.toUpperCase(), extensions: [ext])],
-        suggestedName: name,
-      );
-      if (loc == null) return;
       final bytes = await file.readAsBytes();
-      // loc.path is a content:// URI on Android, not a file path.
-      await writeToPickedLocation(loc.path, bytes);
+      // Native SAF picker (getSaveLocation is unimplemented on Android).
+      final saved = await saveBytesViaPicker(name, bytes);
+      if (saved == null) return; // picker cancelled
       if (context.mounted) {
         showActionFeedback(context, FeedbackKind.save,
             message: 'Saved to phone');
@@ -198,5 +193,68 @@ Future<void> saveFileFlow(BuildContext context, File file) async {
     }
   } catch (e) {
     if (context.mounted) await showError(context, e);
+  }
+}
+
+/// Chunked page copy: yields to the UI thread every few pages and
+/// reports progress, so big PDFs (90+ pages) never ANR/freeze.
+Future<void> copyPagesRotatedChunked(
+  PdfDocument src,
+  PdfDocument out,
+  List<int> pages,
+  Map<int, int> rotations, {
+  void Function(double progress)? onProgress,
+}) async {
+  for (var start = 0; start < pages.length; start += 2) {
+    final end = start + 2 > pages.length ? pages.length : start + 2;
+    copyPagesRotated(src, out, pages.sublist(start, end), rotations);
+    onProgress?.call(end / pages.length);
+    await Future<void>.delayed(Duration.zero);
+  }
+}
+
+/// Chunked watermark with progress (same anti-ANR reason).
+Future<void> addWatermarkChunked(PdfDocument doc,
+    {void Function(double progress)? onProgress}) async {
+  final photo = await _loadPhoto();
+  final total = doc.pages.count;
+  for (var start = 0; start < total; start += 5) {
+    final end = start + 5 > total ? total : start + 5;
+    for (var i = start; i < end; i++) {
+      final page = doc.pages[i];
+      final g = page.graphics;
+      final size = page.getClientSize();
+      g.save();
+      g.translateTransform(size.width / 2, size.height / 2);
+      g.rotateTransform(-35);
+      if (photo != null) {
+        g.setTransparency(0.16);
+        final side = math.min(size.width, size.height) * 0.62;
+        g.drawImage(PdfBitmap(photo),
+            Rect.fromLTWH(-side / 2, -side / 2, side, side));
+        g.setTransparency(0.20);
+        g.drawString(
+          watermarkText,
+          PdfStandardFont(PdfFontFamily.helvetica, 26,
+              style: PdfFontStyle.bold),
+          brush: PdfSolidBrush(PdfColor(90, 70, 140)),
+          bounds: Rect.fromLTWH(-size.width / 2, side / 2 + 8, size.width, 40),
+          format: PdfStringFormat(alignment: PdfTextAlignment.center),
+        );
+      } else {
+        g.setTransparency(0.12);
+        g.drawString(
+          watermarkText,
+          PdfStandardFont(PdfFontFamily.helvetica, 42,
+              style: PdfFontStyle.bold),
+          brush: PdfSolidBrush(PdfColor(128, 128, 128)),
+          bounds: Rect.fromLTWH(-size.width / 2, -30, size.width, 60),
+          format: PdfStringFormat(alignment: PdfTextAlignment.center),
+        );
+      }
+      g.restore();
+    }
+    onProgress?.call(total == 0 ? 1 : end / total);
+    await Future<void>.delayed(Duration.zero);
   }
 }

@@ -30,6 +30,8 @@ class MainActivity : FlutterFragmentActivity() {
     private var pendingPdfUri: Uri? = null
     private var pendingPdfName: String? = null
     private var pendingPermission: ((Boolean) -> Unit)? = null
+    private var pendingCreateResult: MethodChannel.Result? = null
+    private var pendingCreateBytes: ByteArray? = null
 
     /// Android 9 and below need the storage permission (direct Allow
     /// popup). Android 10+ saves through MediaStore, no popup needed.
@@ -59,6 +61,31 @@ class MainActivity : FlutterFragmentActivity() {
             pendingPermission?.invoke(granted)
             pendingPermission = null
         }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 7102) return
+        val result = pendingCreateResult ?: return
+        val bytes = pendingCreateBytes
+        pendingCreateResult = null
+        pendingCreateBytes = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null || bytes == null) {
+            result.success(null) // user cancelled the picker
+            return
+        }
+        Thread {
+            try {
+                contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
+                    ?: throw IllegalStateException(
+                        "Could not open the picked location for writing")
+                runOnUiThread { result.success(uri.toString()) }
+            } catch (e: Exception) {
+                runOnUiThread { result.error("SAVE_FAILED", e.message, null) }
+            }
+        }.start()
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -101,6 +128,38 @@ class MainActivity : FlutterFragmentActivity() {
                             } else try {
                                 result.success(saveFileToDownloads(bytes, name, mime))
                             } catch (e: Exception) {
+                                result.error("SAVE_FAILED", e.message, null)
+                            }
+                        }
+                    }
+                    "createDocument" -> {
+                        // Native SAF save picker. file_selector's
+                        // getSaveLocation/getSavePath is NOT implemented
+                        // on Android (UnimplementedError), so we launch
+                        // ACTION_CREATE_DOCUMENT ourselves and write the
+                        // bytes to the picked content:// URI.
+                        val bytes = call.argument<ByteArray>("bytes")
+                        val name = call.argument<String>("name") ?: "document.pdf"
+                        val mime = call.argument<String>("mime")
+                            ?: "application/octet-stream"
+                        if (bytes == null) {
+                            result.error("SAVE_FAILED", "bytes missing", null)
+                        } else if (pendingCreateResult != null) {
+                            result.error("SAVE_FAILED", "Save picker already open", null)
+                        } else {
+                            pendingCreateResult = result
+                            pendingCreateBytes = bytes
+                            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = mime
+                                putExtra(Intent.EXTRA_TITLE, name)
+                            }
+                            try {
+                                @Suppress("DEPRECATION")
+                                startActivityForResult(intent, 7102)
+                            } catch (e: Exception) {
+                                pendingCreateResult = null
+                                pendingCreateBytes = null
                                 result.error("SAVE_FAILED", e.message, null)
                             }
                         }

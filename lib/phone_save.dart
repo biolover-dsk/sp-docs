@@ -77,3 +77,20 @@ Future<void> writeToPickedLocation(String pickedPath, Uint8List bytes) async {
     await File(pickedPath).writeAsBytes(bytes, flush: true);
   }
 }
+
+/// Native SAF "Save as" picker (ACTION_CREATE_DOCUMENT).
+/// file_selector's getSaveLocation/getSavePath throws
+/// UnimplementedError on Android, so NEVER use it; use this instead.
+/// Returns the saved content:// URI, or null when the user cancels.
+Future<String?> saveBytesViaPicker(String name, Uint8List bytes) async {
+  try {
+    return await _channel.invokeMethod<String>('createDocument', {
+      'bytes': bytes,
+      'name': name,
+      'mime': mimeForName(name),
+    });
+  } on MissingPluginException {
+    // No native picker (non-Android): fall back to Downloads folder.
+    return saveBytesToDownloads(name, bytes);
+  }
+}
