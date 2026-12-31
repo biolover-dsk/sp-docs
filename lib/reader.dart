@@ -53,6 +53,7 @@ import 'errors.dart';
 import 'feedback.dart';
 import 'office_reader.dart';
 import 'phone_save.dart';
+import 'reader/smooth_viewer.dart';
 import 'resume.dart';
 import 'part6.dart' show Library, LibEntry;
 import 'settings.dart';
@@ -366,7 +367,7 @@ class _ReaderDashboardState extends State<ReaderDashboard> {
 
 enum _ViewMode { normal, dark, sepia, night }
 
-enum _LayoutMode { single, continuous, twoPage, autoScroll, reflow, split }
+enum _LayoutMode { smooth, single, continuous, twoPage, autoScroll, reflow, split }
 
 enum _Tool {
   none,
@@ -525,7 +526,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   _ViewMode _viewMode = _ViewMode.normal;
   // Default: continuous scroll (as before). Tapping a page in the scroll
   // list opens that page in single-page swipe mode.
-  _LayoutMode _layout = _LayoutMode.continuous;
+  _LayoutMode _layout = _LayoutMode.smooth; // Claude Part 1: pdfrx default
   bool _singleFromScroll = false; // single mode opened by tapping a page
   double _brightness = 1.0;
   bool _keepScreenOn = false; // stored setting; see note in settings sheet
@@ -540,6 +541,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   final _pageCtrl = PageController();
   final _pairCtrl = PageController();
   final _scrollCtrl = ScrollController();
+  final _smoothKey = GlobalKey<SmoothPdfViewerState>();
   Timer? _autoTimer;
 
   // Render + text caches
@@ -602,7 +604,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       if (landscape &&
           (_layout == _LayoutMode.single ||
               _layout == _LayoutMode.twoPage)) {
-        _layout = _LayoutMode.continuous;
+        _layout = _LayoutMode.smooth;
         _singleFromScroll = false;
         _pageZoomed = false;
       }
@@ -776,7 +778,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _splitB = pages.length > 1 ? 1 : 0;
       _edited = false;
       _tool = _Tool.none;
-      _layout = _LayoutMode.continuous; // every PDF opens in scroll view
+      _layout = _LayoutMode.smooth; // every PDF opens in smooth viewer
       _singleFromScroll = false;
       _autoPlaying = false;
       _pageZoomed = false;
@@ -1118,6 +1120,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
     setState(() => _current = target);
     _persistPosition();
     switch (_layout) {
+      case _LayoutMode.smooth:
+        _smoothKey.currentState?.goToPage(target);
+        break;
       case _LayoutMode.single:
         if (_pageCtrl.hasClients) {
           animate
@@ -1950,6 +1955,46 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
   }
 
+  /// Claude Part 1: pdfrx smooth viewer is the default reading surface.
+  /// Editing features (pen, add page/photo, rotate, crop) live in the
+  /// old reader; switching to them keeps every feature working.
+  Widget _smoothView() {
+    // After edits (inserted/rotated/cropped pages, photos) the working
+    // bytes no longer match what is shown, so use the edit reader.
+    if (_edited || _tool != _Tool.none || _selectedImage != null) {
+      return _continuousList();
+    }
+    return SmoothPdfViewer(
+      key: _smoothKey,
+      bytes: _bytes!,
+      name: _name,
+      pageCount: _pageCount,
+      initialPage: _current,
+      colorMode: switch (_viewMode) {
+        _ViewMode.normal => SmoothColorMode.light,
+        _ViewMode.sepia => SmoothColorMode.sepia,
+        _ViewMode.dark => SmoothColorMode.dark,
+        _ViewMode.night => SmoothColorMode.dark,
+      },
+      onPageChanged: (page) {
+        if (page != _current && mounted) {
+          setState(() => _current = page);
+          _persistPosition();
+        }
+      },
+    );
+  }
+
+  /// Move to the edit-capable reader at the current page.
+  void _useEditLayout() {
+    if (_layout == _LayoutMode.smooth) {
+      setState(() => _layout = _LayoutMode.continuous);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _jumpTo(_current, animate: false);
+      });
+    }
+  }
+
   Widget _body() {
     if (_loading) {
       return const Center(child: CircularProgressIndicator());
@@ -1980,6 +2025,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       );
     }
     final content = switch (_layout) {
+      _LayoutMode.smooth => _smoothView(),
       _LayoutMode.single => _singlePage(),
       _LayoutMode.continuous => _continuousList(),
       _LayoutMode.twoPage => _twoPage(),
@@ -2068,6 +2114,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // ----- gallery photo on top of the current page -----
 
   Future<void> _addImageToPage() async {
+    _useEditLayout();
     final picked =
         await ImagePicker().pickImage(source: ImageSource.gallery);
     if (picked == null || !mounted) return;
@@ -2238,6 +2285,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   void _rotateCurrentPage() {
     if (_pageCount == 0) return;
+    _useEditLayout();
     setState(() {
       final ref = _pages[_current];
       ref.rotation = (ref.rotation + 90) % 360;
@@ -2249,6 +2297,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Future<void> _cropPageDialog() async {
     if (_pageCount == 0) return;
+    _useEditLayout();
     final ref = _pages[_current];
     var l = ref.cropL, t = ref.cropT, r = ref.cropR, b = ref.cropB;
     var applyAll = false;
@@ -2702,6 +2751,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   section('Layout'),
                   Wrap(spacing: 8, runSpacing: 8, children: [
                     for (final (layout, label, icon) in [
+                      (_LayoutMode.smooth, 'Smooth scroll', Icons.bolt),
                       (_LayoutMode.single, 'Single page', Icons.description),
                       (
                         _LayoutMode.continuous,
@@ -4266,7 +4316,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     // back first returns to continuous scroll at the current page.
     if (_singleFromScroll) {
       setState(() {
-        _layout = _LayoutMode.continuous;
+        _layout = _LayoutMode.smooth;
         _singleFromScroll = false;
         _pageZoomed = false;
       });
@@ -4565,12 +4615,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                 color: _tool != _Tool.none
                                     ? kPrimary
                                     : null),
-                            onPressed: () => setState(() {
-                              _tool = _tool == _Tool.none
-                                  ? _Tool.pen
-                                  : _Tool.none;
-                              _selectedImage = null;
-                            }),
+                            onPressed: () {
+                              if (_tool == _Tool.none) _useEditLayout();
+                              setState(() {
+                                _tool = _tool == _Tool.none
+                                    ? _Tool.pen
+                                    : _Tool.none;
+                                _selectedImage = null;
+                              });
+                            },
                           ),
                           IconButton(
                             tooltip: 'Bookmark this page',
