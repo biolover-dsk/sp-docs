@@ -90,15 +90,6 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
 
   String? _filePath;
   Object? _error;
-  // One finger = straight vertical scroll only. Horizontal pan is
-  // unlocked only while two fingers are down (pinch / two-finger drag),
-  // so the page never drifts left-right under a single scrolling finger.
-  final Set<int> _pointers = {};
-  bool _twoFinger = false;
-  // FingerGuard: horizontal translation locked at the value it had
-  // when the first finger went down; only a two-finger gesture may
-  // change it. One finger therefore scrolls straight up/down.
-  double? _lockedTx;
   Matrix4? _pendingMatrix; // restore after a structural reload
 
   Matrix4? captureMatrix() =>
@@ -113,23 +104,6 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
     }
   }
 
-  void _pointerChanged(PointerEvent e, bool down) {
-    if (down) {
-      if (_pointers.isEmpty && _controller.isReady) {
-        _lockedTx = _controller.value.getTranslation().x;
-      }
-      _pointers.add(e.pointer);
-    } else {
-      _pointers.remove(e.pointer);
-      if (_pointers.length == 1 && _controller.isReady) {
-        // Two fingers -> one: lock horizontal where it is now.
-        _lockedTx = _controller.value.getTranslation().x;
-      }
-      if (_pointers.isEmpty) _lockedTx = null;
-    }
-    final two = _pointers.length >= 2;
-    if (two != _twoFinger && mounted) setState(() => _twoFinger = two);
-  }
   int _pendingPage = -1; // go-to requested before the viewer was ready
 
   @override
@@ -240,34 +214,18 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
       children: [
         Positioned.fill(
           // pdfrx 2.4.8 has no pageImageColorFilter; filter the surface.
-          child: Listener(
-            behavior: HitTestBehavior.translucent,
-            onPointerDown: (e) => _pointerChanged(e, true),
-            onPointerUp: (e) => _pointerChanged(e, false),
-            onPointerCancel: (e) => _pointerChanged(e, false),
-            child: ColorFiltered(
+          child: ColorFiltered(
             colorFilter: smoothColorFilter(widget.colorMode),
             child: PdfViewer.file(
             path,
             controller: _controller,
             params: PdfViewerParams(
               margin: 8,
-              // Vertical-only pan for one finger; free pan (left/right
-              // too) only during a two-finger gesture.
-              panAxis: _twoFinger ? PanAxis.free : PanAxis.vertical,
+              // Normal pan/zoom gestures (FingerGuard removed at
+              // user's request): one finger pans freely.
+              panAxis: PanAxis.free,
               panEnabled: widget.interactionEnabled,
               scaleEnabled: widget.interactionEnabled,
-              // FingerGuard at matrix level (belt and braces with
-              // panAxis): one finger cannot move the page sideways.
-              normalizeMatrix: (matrix, viewSize, layout, controller) {
-                var m = matrix;
-                if (!_twoFinger && _lockedTx != null) {
-                  m = m.clone()..setEntry(0, 3, _lockedTx!);
-                } else if (_twoFinger) {
-                  _lockedTx = m.getTranslation().x;
-                }
-                return controller?.makeMatrixInSafeRange(m) ?? m;
-              },
               pageOverlaysBuilder: widget.pageOverlayBuilder == null
                   ? null
                   : (context, pageRect, page) => [
@@ -303,7 +261,6 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
                 }
                 widget.onPageChanged?.call(pageNumber - 1);
               },
-            ),
             ),
             ),
           ),

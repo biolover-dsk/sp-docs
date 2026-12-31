@@ -5135,10 +5135,8 @@ class _ZoomablePageState extends State<_ZoomablePage>
         ..multiply(_pinchStartMatrix);
       _ctrl.value = _clamped(m);
     } else if (_pointers.length == 1 && _panLast != null) {
-      // One finger: straight vertical movement only. Left/right pan
-      // needs two fingers (pinch focal movement above), so a zoomed
-      // page never drifts sideways under a single scrolling finger.
-      final delta = Offset(0, e.localPosition.dy - _panLast!.dy);
+      // Normal one-finger pan in any direction (zoom lock removed).
+      final delta = e.localPosition - _panLast!;
       _panLast = e.localPosition;
       final m = _ctrl.value.clone()
         ..setEntry(0, 3, _ctrl.value.getTranslation().x + delta.dx)
