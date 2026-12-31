@@ -880,6 +880,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
             .map((e) => _Note.fromJson(Map<String, dynamic>.from(e))));
         _bookmarks.addAll(((j['bookmarks'] as List?) ?? [])
             .map((e) => _Bookmark.fromJson(Map<String, dynamic>.from(e))));
+        final rotations = (j['rotations'] as Map?) ?? {};
+        rotations.forEach((k, v) {
+          final i = int.tryParse('$k');
+          if (i != null && i >= 0 && i < _pages.length) {
+            _pages[i].rotation = ((v as num?)?.toInt() ?? 0) % 360;
+            if (_pages[i].rotation != 0) _edited = true;
+          }
+        });
       }
       if (mounted) {
         setState(() {
@@ -901,6 +909,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
           'strokes': _strokes.map((s) => s.toJson()).toList(),
           'notes': _notes.map((n) => n.toJson()).toList(),
           'bookmarks': _bookmarks.map((b) => b.toJson()).toList(),
+          // Extra quarter-turns per page, so rotation survives reopen
+          // even before the user saves the PDF itself.
+          'rotations': {
+            for (var i = 0; i < _pages.length; i++)
+              if (_pages[i].rotation % 360 != 0)
+                '$i': _pages[i].rotation % 360,
+          },
         }),
       );
     } catch (_) {}
@@ -1990,26 +2005,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Widget _smoothPageOverlay(int index, Size size) {
     if (index < 0 || index >= _pageCount) return const SizedBox.shrink();
     final w = size.width, h = size.height;
-    final ref = _pages[index];
-    final turns = (ref.rotation ~/ 90) % 4;
-    // Instant visual rotation: the rotated page is drawn as an overlay
-    // (cached raster + ink/photos/notes) on the live PdfViewer page.
-    // No document rebuild, no viewer reload, so tapping Rotate never
-    // lags. The real rotation is burned into the PDF only on save /
-    // structural edits, in the background isolate (_buildEditedJob).
-    final content = Stack(
+    return Stack(
       fit: StackFit.expand,
       children: [
-        if (turns != 0)
-          // IgnorePointer: pan/zoom must still reach the PdfViewer.
-          Positioned.fill(
-            child: IgnorePointer(
-              child: ColoredBox(
-                color: Colors.white,
-                child: _pageImage(ref, thumb: false, applyFilter: false),
-              ),
-            ),
-          ),
         IgnorePointer(
           child: CustomPaint(
             painter: _StrokePainter(
@@ -2056,35 +2054,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
           ),
       ],
     );
-    if (turns == 0) return content;
-    // Fit the rotated footprint inside the page rect (never clipped by
-    // the viewer's per-page stack): odd turns swap width/height.
-    final scale = turns.isOdd ? math.min(w / h, h / w) : 1.0;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        Positioned.fill(
-          child: IgnorePointer(
-            child: ColoredBox(
-              // Opaque cover so the unrotated page behind never shows
-              // around the rotated footprint (normal bg is transparent).
-              color: _readerBg == Colors.transparent
-                  ? const Color(0xFFF3EFE8)
-                  : _readerBg,
-            ),
-          ),
-        ),
-        Center(
-          child: Transform.scale(
-            scale: scale,
-            child: RotatedBox(
-              quarterTurns: turns,
-              child: SizedBox(width: w, height: h, child: content),
-            ),
-          ),
-        ),
-      ],
-    );
   }
 
   Widget _smoothView() {
@@ -2106,6 +2075,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           _persistPosition();
         }
       },
+      pageTurns: [for (final r in _pages) (r.rotation ~/ 90) % 4],
       pageOverlayBuilder: _smoothPageOverlay,
       interactionEnabled: _tool == _Tool.none && _selectedImage == null,
     );
@@ -2484,8 +2454,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
     showActionFeedback(context, FeedbackKind.rotate,
         message: 'Page ${_current + 1} rotated 90°', big: false);
     // No _reloadAfterStructural here: that rebuilt the whole PDF in an
-    // isolate and reloaded the viewer on every tap (the lag). Rotation
-    // is visual state only now; it is persisted when saving (isolate).
+    // isolate and reloaded the viewer on every tap (the lag). The page
+    // turns instantly inside the open pdfrx document (pages setter +
+    // rotatedCW90, see SmoothPdfViewer.pageTurns); turns are persisted
+    // as JSON in the background and burned into the PDF on save via
+    // the Syncfusion isolate job.
+    _persistAnnotations();
   }
 
   Future<void> _cropPageDialog() async {

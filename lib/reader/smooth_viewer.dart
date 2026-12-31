@@ -7,6 +7,7 @@
 // is still one tap away in reader.dart; this widget is only the
 // default *reading* surface.
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -64,6 +65,11 @@ class SmoothPdfViewer extends StatefulWidget {
   /// viewer itself cannot move under the finger.
   final bool interactionEnabled;
 
+  /// Extra quarter-turns per page (0-3), on top of each page's own
+  /// rotation. Applied inside the open document via the pages setter
+  /// + rotatedCW90: instant, no reload, no document rebuild.
+  final List<int> pageTurns;
+
   const SmoothPdfViewer({
     super.key,
     required this.bytes,
@@ -74,6 +80,7 @@ class SmoothPdfViewer extends StatefulWidget {
     this.onPageChanged,
     this.pageOverlayBuilder,
     this.interactionEnabled = true,
+    this.pageTurns = const [],
   });
 
   @override
@@ -90,6 +97,41 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
 
   String? _filePath;
   Object? _error;
+  final Map<int, int> _appliedTurns = {}; // page -> extra turns in doc
+
+  /// Apply widget.pageTurns to the open document. Only pages whose
+  /// desired turns changed are replaced (rotatedBy delta), then the
+  /// pages setter notifies the viewer, which relayouts the column
+  /// with the swapped width/height. No reload, no re-render of the
+  /// whole document: this is what makes Rotate feel instant.
+  void _applyTurns() {
+    if (!_controller.isReady) return;
+    var changed = false;
+    _controller.useDocument((doc) {
+      final pages = List<PdfPage>.of(doc.pages);
+      for (var i = 0; i < widget.pageTurns.length && i < pages.length; i++) {
+        final want = widget.pageTurns[i] % 4;
+        final have = _appliedTurns[i] ?? 0;
+        final delta = (want - have) % 4;
+        if (delta != 0) {
+          pages[i] = pages[i].rotatedBy(PdfPageRotation.values[delta]);
+          _appliedTurns[i] = want;
+          changed = true;
+        }
+      }
+      if (changed) {
+        doc.pages = pages;
+        // Keep the rotated page in view after the column relayouts.
+        final page = _badgePage.value;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _controller.isReady) {
+            _controller.goToPage(
+                pageNumber: page, duration: Duration.zero);
+          }
+        });
+      }
+    });
+  }
   Matrix4? _pendingMatrix; // restore after a structural reload
 
   Matrix4? captureMatrix() =>
@@ -117,10 +159,13 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
     super.didUpdateWidget(old);
     if (!identical(old.bytes, widget.bytes) ||
         old.bytes.length != widget.bytes.length) {
+      _appliedTurns.clear();
       _filePath = null;
       _error = null;
       _badgePage.value = widget.initialPage + 1;
       _prepareFile();
+    } else if (old.pageTurns.toString() != widget.pageTurns.toString()) {
+      _applyTurns();
     }
   }
 
@@ -243,7 +288,25 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
               limitRenderingCache: true,
               calculateInitialPageNumber: (document, controller) =>
                   widget.initialPage + 1,
+              // Explicit column layout: pages stacked vertically,
+              // centred; a rotated page's swapped width/height is
+              // picked up here on relayout after the pages setter.
+              layoutPages: (pages, params) {
+                final width =
+                    pages.fold(0.0, (w, p) => math.max(w, p.width)) +
+                        params.margin * 2;
+                final layouts = <Rect>[];
+                var y = params.margin;
+                for (final page in pages) {
+                  layouts.add(Rect.fromLTWH(
+                      (width - page.width) / 2, y, page.width, page.height));
+                  y += page.height + params.margin;
+                }
+                return PdfPageLayout(
+                    pageLayouts: layouts, documentSize: Size(width, y));
+              },
               onViewerReady: (document, controller) {
+                _applyTurns();
                 if (_pendingMatrix != null) {
                   final m = _pendingMatrix;
                   _pendingMatrix = null;
