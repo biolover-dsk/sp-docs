@@ -5074,54 +5074,75 @@ class _ReaderScreenState extends State<ReaderScreen> {
         appBar: !_chromeShown
             ? null
             : AppBar(
+          titleSpacing: 0,
           title: Text(_name, maxLines: 1, overflow: TextOverflow.ellipsis),
           actions: [
             if (hasDoc) ...[
               if (_editMode || _layout != _LayoutMode.smooth)
                 IconButton(
+                  constraints:
+                      const BoxConstraints(minWidth: 38, minHeight: 48),
+                  padding: EdgeInsets.zero,
                   tooltip: 'Back to reading',
                   icon: const Icon(Icons.menu_book),
                   onPressed: _exitToReading,
                 ),
               IconButton(
+                  constraints:
+                      const BoxConstraints(minWidth: 38, minHeight: 48),
+                  padding: EdgeInsets.zero,
                 tooltip: 'Undo',
                 icon: const Icon(Icons.undo),
                 onPressed: _undoStack.isEmpty ? null : _undo,
               ),
               IconButton(
+                  constraints:
+                      const BoxConstraints(minWidth: 38, minHeight: 48),
+                  padding: EdgeInsets.zero,
                 tooltip: 'Redo',
                 icon: const Icon(Icons.redo),
                 onPressed: _redoStack.isEmpty ? null : _redo,
               ),
               IconButton(
+                  constraints:
+                      const BoxConstraints(minWidth: 38, minHeight: 48),
+                  padding: EdgeInsets.zero,
                 tooltip: 'Add photo on this page',
                 icon: const Icon(Icons.add_photo_alternate_outlined),
                 onPressed: _addImageToPage,
               ),
               IconButton(
+                  constraints:
+                      const BoxConstraints(minWidth: 38, minHeight: 48),
+                  padding: EdgeInsets.zero,
                 tooltip: 'Rotate page 90°',
                 icon: const Icon(Icons.rotate_right),
                 onPressed: _rotateCurrentPage,
               ),
               IconButton(
+                  constraints:
+                      const BoxConstraints(minWidth: 38, minHeight: 48),
+                  padding: EdgeInsets.zero,
                 tooltip: 'Crop page',
                 icon: const Icon(Icons.crop),
                 onPressed: _cropPageDialog,
               ),
               IconButton(
-                tooltip: 'Search in PDF',
-                icon: const Icon(Icons.search),
-                onPressed: _searchSheet,
-              ),
-              IconButton(
+                  constraints:
+                      const BoxConstraints(minWidth: 38, minHeight: 48),
+                  padding: EdgeInsets.zero,
                 tooltip: 'AI study help',
                 icon: const Icon(Icons.auto_awesome),
                 onPressed: _aiSheet,
               ),
               PopupMenuButton<String>(
                 tooltip: 'More',
+                padding: const EdgeInsets.symmetric(horizontal: 7),
                 onSelected: (v) {
                   switch (v) {
+                    case 'search':
+                      _searchSheet();
+                      break;
                     case 'open':
                       _pickPdf();
                       break;
@@ -5143,6 +5164,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   }
                 },
                 itemBuilder: (_) => const [
+                  PopupMenuItem(
+                      value: 'search',
+                      child: ListTile(
+                          leading: Icon(Icons.search),
+                          title: Text('Search in PDF'))),
                   PopupMenuItem(
                       value: 'open',
                       child: ListTile(
