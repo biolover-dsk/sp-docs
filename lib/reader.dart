@@ -551,6 +551,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
   int _erasePage = 0;
   int? _inkPointer; // active drawing finger; others are ignored
   _OverlayImage? _selectedImage;
+  bool _keepAspect = true; // photo resize keeps its shape
+  double _imgStartW = 0, _imgStartH = 0, _imgStartX = 0, _imgStartY = 0;
+  Offset _imgFocalStart = Offset.zero;
   bool _pageZoomed = false; // current page zoomed >1: PageView locked so pan works
 
   // Search
@@ -1225,50 +1228,106 @@ class _ReaderScreenState extends State<ReaderScreen> {
       final selected = identical(im, _selectedImage);
       final boxW = im.w * w;
       final boxH = im.h * h;
-      // Crop window over the full photo, same trick as page crop.
       final fullW = boxW / math.max(0.1, 1 - im.cropL - im.cropR);
       final fullH = boxH / math.max(0.1, 1 - im.cropT - im.cropB);
+
+      void resizeTo(double newW, double newH) {
+        final ratio = im.h / im.w;
+        im.w = newW.clamp(0.08, 1 - im.x);
+        im.h = _keepAspect
+            ? (im.w * ratio).clamp(0.05, 1 - im.y)
+            : newH.clamp(0.05, 1 - im.y);
+        _markEdited();
+      }
+
       return Positioned(
         left: im.x * w,
         top: im.y * h,
         width: boxW,
         height: boxH,
-        child: GestureDetector(
-          onTap: () => setState(() => _selectedImage = im),
-          onPanUpdate: _tool == _Tool.none
-              ? (d) => setState(() {
-                    _selectedImage = im;
-                    im.x = (im.x + d.delta.dx / w).clamp(0.0, 1 - im.w);
-                    im.y = (im.y + d.delta.dy / h).clamp(0.0, 1 - im.h);
-                    _markEdited();
-                  })
-              : null,
-          child: Transform.rotate(
-            angle: im.rotation * math.pi / 180,
-            child: Container(
-              decoration: BoxDecoration(
-                border: Border.all(
-                  color: selected ? kPrimary : Colors.transparent,
-                  width: 2.5,
-                ),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: ClipRect(
-                child: Stack(
-                  children: [
-                    Positioned(
-                      left: -im.cropL * fullW,
-                      top: -im.cropT * fullH,
-                      width: fullW,
-                      height: fullH,
-                      child: Image.memory(im.bytes, fit: BoxFit.fill),
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                onTap: () => setState(() => _selectedImage = im),
+                onScaleStart: _tool == _Tool.none
+                    ? (d) {
+                        _selectedImage = im;
+                        _imgStartW = im.w;
+                        _imgStartH = im.h;
+                        _imgStartX = im.x;
+                        _imgStartY = im.y;
+                        _imgFocalStart = d.focalPoint;
+                      }
+                    : null,
+                onScaleUpdate: _tool == _Tool.none
+                    ? (d) => setState(() {
+                          _selectedImage = im;
+                          if (d.pointerCount >= 2 || d.scale != 1.0) {
+                            resizeTo(_imgStartW * d.scale, _imgStartH * d.scale);
+                          } else {
+                            final delta = d.focalPoint - _imgFocalStart;
+                            im.x = (_imgStartX + delta.dx / w).clamp(0.0, 1 - im.w);
+                            im.y = (_imgStartY + delta.dy / h).clamp(0.0, 1 - im.h);
+                            _markEdited();
+                          }
+                        })
+                    : null,
+                child: Transform.rotate(
+                  angle: im.rotation * math.pi / 180,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      border: Border.all(
+                        color: selected ? kPrimary : Colors.transparent,
+                        width: 2.5,
+                      ),
+                      borderRadius: BorderRadius.circular(6),
                     ),
-                  ],
+                    clipBehavior: Clip.antiAlias,
+                    child: ClipRect(
+                      child: Stack(
+                        children: [
+                          Positioned(
+                            left: -im.cropL * fullW,
+                            top: -im.cropT * fullH,
+                            width: fullW,
+                            height: fullH,
+                            child: Image.memory(im.bytes, fit: BoxFit.fill),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
-          ),
+            if (selected && _tool == _Tool.none)
+              Positioned(
+                right: -15,
+                bottom: -15,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onPanUpdate: (d) => setState(() {
+                    resizeTo(im.w + d.delta.dx / w, im.h + d.delta.dy / h);
+                  }),
+                  child: Container(
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: kPrimary,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.white, width: 2.5),
+                      boxShadow: const [
+                        BoxShadow(color: Colors.black26, blurRadius: 5)
+                      ],
+                    ),
+                    child: const Icon(Icons.open_in_full,
+                        size: 16, color: Colors.white),
+                  ),
+                ),
+              ),
+          ],
         ),
       );
     }).toList();
@@ -1925,6 +1984,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 _markEdited();
               }),
             ),
+          ),
+          IconButton(
+            tooltip: _keepAspect ? 'Keep aspect: ON' : 'Keep aspect: OFF',
+            icon: Icon(_keepAspect ? Icons.lock : Icons.lock_open,
+                color: _keepAspect ? kPrimary : kMuted),
+            onPressed: () => setState(() => _keepAspect = !_keepAspect),
           ),
           IconButton(
             tooltip: 'Crop photo',
