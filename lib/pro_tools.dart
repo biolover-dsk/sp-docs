@@ -515,9 +515,6 @@ class _TextItem {
   double size;
   Color color;
   bool bold;
-  bool italic;
-  String family; // Helvetica | Times | Courier (detected se map)
-  String detectedFont; // original font name, dikhane ke liye
   String family;
   bool highlight;
   double opacity;
@@ -638,23 +635,6 @@ class _ProAddTextState extends _ProPdfState<ProAddText> {
       }
     }
     return null;
-  }
-
-  Future<PdfFont> _editFont(_EditItem e) async {
-    final hasHindi = e.replacement.runes.any((r) => r >= 0x0900 && r <= 0x097F);
-    if (hasHindi) {
-      try {
-        final data =
-            await rootBundle.load('assets/fonts/NotoSansDevanagari.ttf');
-        return PdfTrueTypeFont(data.buffer.asUint8List(), e.size,
-            style: e.bold
-                ? PdfFontStyle.bold
-                : e.italic
-                    ? PdfFontStyle.italic
-                    : PdfFontStyle.regular);
-      } catch (_) {}
-    }
-    return _font(e.family, e.size, bold: e.bold, italic: e.italic);
   }
 
   Future<void> _save() async {
@@ -1635,6 +1615,9 @@ class _EditItem {
   double size;
   Color color;
   bool bold;
+  bool italic;
+  String family;
+  String detectedFont;
   _EditItem({
     required this.page,
     required this.rect,
@@ -1862,6 +1845,23 @@ class _ProEditTextState extends _ProPdfState<ProEditText> {
       _syncCtrl();
     });
     _celebrate(context, FeedbackKind.edit, big: false);
+  }
+
+  Future<PdfFont> _editFont(_EditItem e) async {
+    final hasHindi = e.replacement.runes.any((r) => r >= 0x0900 && r <= 0x097F);
+    if (hasHindi) {
+      try {
+        final data =
+            await rootBundle.load('assets/fonts/NotoSansDevanagari.ttf');
+        return PdfTrueTypeFont(data.buffer.asUint8List(), e.size,
+            style: e.bold
+                ? PdfFontStyle.bold
+                : e.italic
+                    ? PdfFontStyle.italic
+                    : PdfFontStyle.regular);
+      } catch (_) {}
+    }
+    return _font(e.family, e.size, bold: e.bold, italic: e.italic);
   }
 
   Future<void> _save() async {
