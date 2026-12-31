@@ -59,6 +59,7 @@ import 'reader/thumbnails.dart';
 import 'resume.dart';
 import 'part6.dart' show Library, LibEntry;
 import 'settings.dart';
+import 'text_clean.dart';
 import 'theme.dart';
 import 'utils.dart';
 
@@ -447,7 +448,7 @@ class _Note {
         (j['p'] as num?)?.toInt() ?? 0,
         (j['x'] as num?)?.toDouble() ?? 0.5,
         (j['y'] as num?)?.toDouble() ?? 0.5,
-        '${j['t'] ?? ''}',
+        cleanExtractedText('${j['t'] ?? ''}'),
       );
 }
 
@@ -459,8 +460,8 @@ class _Bookmark {
   Map<String, dynamic> toJson() => {'p': page, 'tag': tag, 'n': note};
   factory _Bookmark.fromJson(Map<String, dynamic> j) => _Bookmark(
         (j['p'] as num?)?.toInt() ?? 0,
-        '${j['tag'] ?? 'Revision'}',
-        '${j['n'] ?? ''}',
+        cleanExtractedText('${j['tag'] ?? 'Revision'}'),
+        cleanExtractedText('${j['n'] ?? ''}'),
       );
 }
 
@@ -968,7 +969,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
               }
             }
           } catch (_) {}
-          final title = '${bm.title ?? ''}'.trim();
+          final title = cleanExtractedText('${bm.title ?? ''}');
           if (title.isNotEmpty) out.add(_TocEntry(title, page, level));
           try {
             if ((bm.count as int) > 0) walk(bm, level + 1);
@@ -1002,9 +1003,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     // Some PDFs extract as replacement / private-use glyphs that render
     // as boxes between Hindi letters; drop those, keep real Devanagari
     // (shown with the bundled Noto Sans Devanagari fallback font).
-    text = text
-        .replaceAll('\uFFFD', '')
-        .replaceAll(RegExp(r'[\uE000-\uF8FF]'), '');
+    text = cleanExtractedText(text);
     while (_textCache.length >= 60) {
       _textCache.remove(_textCache.keys.first);
     }
@@ -1021,7 +1020,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       if (i % 8 == 7) await Future<void>.delayed(Duration.zero);
     }
     final s = buf.toString();
-    return s.length > maxChars ? s.substring(0, maxChars) : s;
+    return safeTruncate(s, maxChars);
   }
 
   // ----- raster rendering (lazy + cached) -----
@@ -1959,7 +1958,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
                         ? SelectableText(
                             text,
                             style: TextStyle(
-                                fontSize: _reflowFont, height: 1.55, color: fg),
+                                fontSize: _reflowFont,
+                                height: 1.55,
+                                letterSpacing: 0,
+                                fontFamilyFallback: kFontFallback,
+                                color: fg),
                           )
                         : Wrap(
                             spacing: 5,
@@ -4007,7 +4010,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
             if (ctx.mounted) {
               setLocal(() {
                 busy = false;
-                output = result;
+                output = cleanExtractedText(result);
+                cards = [
+                  for (final c in cards)
+                    (cleanExtractedText(c.$1), cleanExtractedText(c.$2))
+                ];
               });
             }
             if (mounted) {
@@ -4102,7 +4109,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
                         children: [
                           if (output.isNotEmpty)
                             SelectableText(output,
-                                style: const TextStyle(height: 1.5)),
+                                style: const TextStyle(
+                                    height: 1.5,
+                                    letterSpacing: 0,
+                                    fontFamilyFallback: kFontFallback)),
                           for (var i = 0; i < cards.length; i++)
                             Card(
                               color: flipped.contains(i)
@@ -4114,9 +4124,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                         ? Icons.lightbulb
                                         : Icons.help_outline,
                                     color: kPrimary),
-                                title: Text(flipped.contains(i)
-                                    ? cards[i].$2
-                                    : cards[i].$1),
+                                title: Text(
+                                    flipped.contains(i)
+                                        ? cards[i].$2
+                                        : cards[i].$1,
+                                    style: const TextStyle(
+                                        letterSpacing: 0,
+                                        fontFamilyFallback:
+                                            kFontFallback)),
                                 subtitle: Text(flipped.contains(i)
                                     ? 'Answer — tap to flip back'
                                     : 'Tap to see answer'),

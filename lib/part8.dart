@@ -14,6 +14,7 @@ import 'package:syncfusion_flutter_pdf/pdf.dart';
 import 'errors.dart';
 import 'feedback.dart';
 import 'settings.dart';
+import 'text_clean.dart';
 import 'theme.dart';
 import 'utils.dart';
 
@@ -735,7 +736,7 @@ class _OcrToolState extends State<OcrTool> {
         final result =
             await recognizer.processImage(InputImage.fromFilePath(picked.path));
         if (mounted) {
-          setState(() => text = result.text);
+          setState(() => text = cleanExtractedText(result.text));
           showActionFeedback(context,
               text.isEmpty ? FeedbackKind.error : FeedbackKind.success,
               message: text.isEmpty
@@ -912,7 +913,8 @@ class _ReadAloudToolState extends State<ReadAloudTool> {
     try {
       final bytes = await file.readAsBytes();
       final doc = PdfDocument(inputBytes: bytes);
-      final extracted = PdfTextExtractor(doc).extractText();
+      final extracted =
+          cleanExtractedText(PdfTextExtractor(doc).extractText());
       doc.dispose();
       if (extracted.trim().isEmpty) {
         if (mounted) {
@@ -1043,9 +1045,13 @@ class _ReadAloudToolState extends State<ReadAloudTool> {
                   padding: const EdgeInsets.all(14),
                   child: SelectableText(
                       text.length > 4000
-                          ? '${text.substring(0, 4000)}…'
+                          ? '${safeTruncate(text, 4000)}…'
                           : text,
-                      style: const TextStyle(height: 1.5, color: kInk)),
+                      style: const TextStyle(
+                          height: 1.5,
+                          letterSpacing: 0,
+                          fontFamilyFallback: kFontFallback,
+                          color: kInk)),
                 ),
               ),
             ],

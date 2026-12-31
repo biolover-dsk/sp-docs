@@ -21,6 +21,7 @@ import 'package:syncfusion_flutter_pdf/pdf.dart';
 import 'errors.dart';
 import 'resume.dart';
 import 'feedback.dart';
+import 'text_clean.dart';
 import 'theme.dart';
 import 'utils.dart';
 
@@ -70,11 +71,11 @@ class DocPage {
     this.images = const [],
     this.table,
   });
-  String get text => [
+  String get text => cleanExtractedText([
         if (title.isNotEmpty) title,
         ...paragraphs,
         if (table != null) ...table!.map((r) => r.join('  ')),
-      ].join('\n');
+      ].join('\n'));
 }
 
 class ParsedDoc {
@@ -961,7 +962,10 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
     );
   }
 
-  Widget _highlighted(String text, TextStyle style) {
+  Widget _highlighted(String rawText, TextStyle style) {
+    final text = cleanExtractedText(rawText);
+    style = style.copyWith(
+        letterSpacing: 0, fontFamilyFallback: kFontFallback);
     if (_query.trim().isEmpty) return Text(text, style: style);
     final q = _query.toLowerCase();
     final lower = text.toLowerCase();

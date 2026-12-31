@@ -16,6 +16,11 @@ const kFontFallback = <String>['NotoSansDevanagari'];
 final appTheme = ThemeData(
   useMaterial3: true,
   fontFamilyFallback: kFontFallback,
+  // Every text style carries the Devanagari fallback; letterSpacing
+  // stays 0 so matras/conjuncts are never pulled apart.
+  textTheme: ThemeData.light().textTheme.apply(
+        fontFamilyFallback: kFontFallback,
+      ),
   brightness: Brightness.light,
   colorScheme: const ColorScheme.light(
     primary: kPrimary,
