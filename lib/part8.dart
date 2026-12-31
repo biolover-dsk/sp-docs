@@ -27,50 +27,6 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  final _geminiKey = TextEditingController();
-  bool _geminiSaved = false;
-  bool _showKey = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadGeminiKey();
-  }
-
-  Future<void> _loadGeminiKey() async {
-    try {
-      final p = await SharedPreferences.getInstance();
-      final key = p.getString('gemini_key') ?? '';
-      if (!mounted) return;
-      setState(() {
-        _geminiKey.text = key;
-        _geminiSaved = key.trim().isNotEmpty;
-      });
-    } catch (_) {}
-  }
-
-  Future<void> _saveGeminiKey() async {
-    final key = _geminiKey.text.trim();
-    try {
-      final p = await SharedPreferences.getInstance();
-      if (key.isEmpty) {
-        await p.remove('gemini_key');
-      } else {
-        await p.setString('gemini_key', key);
-      }
-    } catch (_) {}
-    if (!mounted) return;
-    setState(() => _geminiSaved = key.isNotEmpty);
-    showActionFeedback(context, FeedbackKind.save,
-        message: key.isEmpty ? 'Gemini key removed' : 'Gemini key saved');
-  }
-
-  @override
-  void dispose() {
-    _geminiKey.dispose();
-    super.dispose();
-  }
-
   Widget _tile(String title, String subtitle, ValueNotifier<bool> v,
       void Function(bool) set, IconData icon) {
     return ValueListenableBuilder<bool>(
@@ -111,57 +67,6 @@ class _SettingsPageState extends State<SettingsPage> {
             _tile('App lock', 'Open app with fingerprint / PIN',
                 AppSettings.appLockOn, AppSettings.setAppLock,
                 Icons.fingerprint),
-            const SizedBox(height: 14),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Row(children: [
-                      Icon(Icons.auto_awesome, color: kPrimary),
-                      SizedBox(width: 8),
-                      Text('Gemini API key',
-                          style: TextStyle(
-                              fontWeight: FontWeight.w700, color: kInk)),
-                    ]),
-                    const SizedBox(height: 6),
-                    Text(
-                      _geminiSaved
-                          ? 'Saved. Reader AI features (summary, flashcards, chat, translation) will use Gemini.'
-                          : 'Optional. Add your own Gemini API key for Reader AI features. Without it, offline study tools still work.',
-                      style: const TextStyle(color: kMuted, height: 1.35),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: _geminiKey,
-                      obscureText: !_showKey,
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      decoration: InputDecoration(
-                        labelText: 'Gemini API key',
-                        hintText: 'Paste Gemini API key',
-                        prefixIcon: const Icon(Icons.key),
-                        suffixIcon: IconButton(
-                          icon: Icon(_showKey
-                              ? Icons.visibility_off
-                              : Icons.visibility),
-                          onPressed: () =>
-                              setState(() => _showKey = !_showKey),
-                        ),
-                      ),
-                      onSubmitted: (_) => _saveGeminiKey(),
-                    ),
-                    const SizedBox(height: 12),
-                    FilledButton.icon(
-                      onPressed: _saveGeminiKey,
-                      icon: const Icon(Icons.save),
-                      label: const Text('Save Gemini key'),
-                    ),
-                  ],
-                ),
-              ),
-            ),
             const SizedBox(height: 14),
             const StorageSection(),
             const SizedBox(height: 14),

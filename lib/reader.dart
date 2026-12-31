@@ -3,8 +3,6 @@
 // English UI, pastel theme. Uses only packages already in pubspec.yaml:
 // syncfusion_flutter_pdf, printing, image_picker, image, flutter_tts,
 // shared_preferences, file_selector, share_plus, path_provider.
-// (No new package is needed: the optional Gemini call uses dart:io
-// HttpClient, so even `http` is NOT required.)
 //
 // Existing app APIs used here:
 //  - showActionFeedback(context, FeedbackKind.x, message: ...) from
@@ -315,7 +313,7 @@ class _ReaderDashboardState extends State<ReaderDashboard> {
                     const SizedBox(height: 6),
                     const Text(
                       'Dark and sepia modes, notes, bookmarks, read aloud, '
-                      'dictionary and AI study help — all in one reader.',
+                      'and dictionary — all in one reader.',
                       style: TextStyle(color: Color(0xFF5B5470), height: 1.35),
                     ),
                     const SizedBox(height: 14),
@@ -2845,7 +2843,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
         _ViewMode.dark => SmoothColorMode.dark,
         _ViewMode.night => SmoothColorMode.dark,
       },
-      onAiTap: _aiSheet,
       onPageChanged: (page) {
         if (page != _current && mounted) {
           setState(() => _current = page);
@@ -3330,8 +3327,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final noteCtrl = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
+      builder: (ctx) => AlertDialog(
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
           title: Text('Bookmark page ${_current + 1}'),
@@ -4397,14 +4393,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
         .replaceAll(RegExp(r'^[^a-z]+|[^a-z]+$'), '');
     if (word.isEmpty) return;
     final entry = _dictionary[word];
-    String? aiMeaning;
-    var translating = false;
     if (!mounted) return;
     showActionFeedback(context, FeedbackKind.text, big: false);
     await showDialog<void>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
+      builder: (ctx) => AlertDialog(
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
           title: Text(word,
@@ -4426,17 +4419,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   '(about 200 common study words).',
                   style: TextStyle(height: 1.45, color: kMuted),
                 ),
-              if (aiMeaning != null) ...[
-                const SizedBox(height: 12),
-                const Text('Translation',
-                    style: TextStyle(fontWeight: FontWeight.w800)),
-                const SizedBox(height: 4),
-                Text(aiMeaning!, style: const TextStyle(height: 1.45)),
-              ],
-              if (translating) ...[
-                const SizedBox(height: 12),
-                const LinearProgressIndicator(),
-              ],
             ],
           ),
           actions: [
@@ -4449,42 +4431,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
               icon: const Icon(Icons.volume_up),
               label: const Text('Say it'),
             ),
-            TextButton(
-              onPressed: translating
-                  ? null
-                  : () async {
-                      // Offline first; Gemini only if a key is saved.
-                      if (entry != null) {
-                        setLocal(() => aiMeaning =
-                            '$word = ${entry.$1} (offline dictionary)');
-                        return;
-                      }
-                      setLocal(() => translating = true);
-                      final key = await _geminiKey();
-                      String result;
-                      if (key != null) {
-                        result = await _gemini(
-                              key,
-                              'Translate the English word "$word" into Hindi '
-                              'and give a one-line simple English meaning.',
-                            ) ??
-                            'Could not translate right now. Check internet '
-                                'or the saved Gemini key.';
-                      } else {
-                        result =
-                            'Offline translation is limited to the built-in '
-                            'dictionary. Add a Gemini API key in the AI panel '
-                            'for full translation.';
-                      }
-                      if (ctx.mounted) {
-                        setLocal(() {
-                          translating = false;
-                          aiMeaning = result;
-                        });
-                      }
-                    },
-              child: const Text('Translate'),
-            ),
             FilledButton(
               style: FilledButton.styleFrom(minimumSize: const Size(80, 44)),
               onPressed: () => Navigator.pop(ctx),
@@ -4494,509 +4440,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
         ),
       ),
     );
-  }
-
-  // ----- AI: Gemini (optional key) + fully offline study tools -----
-
-  Future<String?> _geminiKey() async {
-    try {
-      final p = await SharedPreferences.getInstance();
-      final key = p.getString('gemini_key')?.trim();
-      return (key == null || key.isEmpty) ? null : key;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// Calls Gemini with dart:io only (no http package needed).
-  Future<String?> _gemini(String key, String prompt) async {
-    final client = HttpClient();
-    client.connectionTimeout = const Duration(seconds: 20);
-    try {
-      final uri = Uri.parse(
-          'https://generativelanguage.googleapis.com/v1beta/models/'
-          'gemini-2.5-flash:generateContent');
-      final request = await client.postUrl(uri);
-      request.headers.contentType = ContentType.json;
-      request.headers.set('x-goog-api-key', key);
-      request.write(jsonEncode({
-        'contents': [
-          {
-            'parts': [
-              {'text': prompt}
-            ]
-          }
-        ]
-      }));
-      final response =
-          await request.close().timeout(const Duration(seconds: 45));
-      final body = await response.transform(utf8.decoder).join();
-      if (response.statusCode != 200) return null;
-      final j = jsonDecode(body) as Map<String, dynamic>;
-      final candidates = j['candidates'] as List?;
-      if (candidates == null || candidates.isEmpty) return null;
-      final parts =
-          ((candidates.first as Map)['content'] as Map?)?['parts'] as List?;
-      if (parts == null || parts.isEmpty) return null;
-      return parts.map((p) => '${(p as Map)['text'] ?? ''}').join().trim();
-    } catch (_) {
-      return null;
-    } finally {
-      client.close(force: true);
-    }
-  }
-
-  List<String> _sentences(String text) => text
-      .replaceAll(RegExp(r'\s+'), ' ')
-      .split(RegExp(r'(?<=[.!?।])\s+'))
-      .map((s) => s.trim())
-      .where((s) => s.length > 25)
-      .toList();
-
-  static const _stopWords = {
-    'the', 'and', 'for', 'with', 'that', 'this', 'from', 'are', 'was',
-    'were', 'has', 'have', 'had', 'not', 'but', 'can', 'will', 'its',
-    'their', 'they', 'them', 'then', 'than', 'into', 'also', 'which',
-    'when', 'what', 'each', 'other', 'more', 'such', 'only', 'over',
-    'between', 'these', 'those', 'there', 'where', 'while', 'about',
-  };
-
-  Map<String, int> _wordFreq(String text) {
-    final freq = <String, int>{};
-    for (final w in text.toLowerCase().split(RegExp(r'[^a-z\u0900-\u097F]+'))) {
-      if (w.length < 4 || _stopWords.contains(w)) continue;
-      freq[w] = (freq[w] ?? 0) + 1;
-    }
-    return freq;
-  }
-
-  /// Offline extractive summary: score sentences by keyword frequency.
-  String _offlineSummary(String text) {
-    final sentences = _sentences(text);
-    if (sentences.isEmpty) {
-      return 'Not enough extractable text for a summary. '
-          'This may be a scanned PDF.';
-    }
-    final freq = _wordFreq(text);
-    final scored = <(int, double, String)>[];
-    for (var i = 0; i < sentences.length; i++) {
-      final words = sentences[i].toLowerCase().split(RegExp(r'[^a-z\u0900-\u097F]+'));
-      var score = 0.0;
-      for (final w in words) {
-        score += freq[w] ?? 0;
-      }
-      score = score / math.max(1, words.length);
-      if (i < 3) score *= 1.4; // openings usually carry the main idea
-      scored.add((i, score, sentences[i]));
-    }
-    scored.sort((a, b) => b.$2.compareTo(a.$2));
-    final picked = scored.take(8).toList()
-      ..sort((a, b) => a.$1.compareTo(b.$1));
-    final keywords = (freq.entries.toList()
-          ..sort((a, b) => b.value.compareTo(a.value)))
-        .take(10)
-        .map((e) => e.key)
-        .join(', ');
-    return 'Key points (offline summary):\n\n'
-        '${picked.map((s) => '• ${s.$3}').join('\n\n')}'
-        '${keywords.isEmpty ? '' : '\n\nKeywords: $keywords'}';
-  }
-
-  /// Offline MCQ generator: blank out a keyword, distractors are other
-  /// frequent keywords from the same document.
-  String _offlineMcqs(String text) {
-    final sentences = _sentences(text)
-        .where((s) => s.length > 45 && s.length < 220)
-        .toList();
-    final freq = _wordFreq(text);
-    final keywords = (freq.entries.toList()
-          ..sort((a, b) => b.value.compareTo(a.value)))
-        .map((e) => e.key)
-        .where((w) => w.length >= 5)
-        .take(40)
-        .toList();
-    if (sentences.isEmpty || keywords.length < 4) {
-      return 'Not enough text to make MCQs offline. '
-          'Try a text-based PDF, or add a Gemini key for AI MCQs.';
-    }
-    final rnd = math.Random(42);
-    final out = StringBuffer('Practice MCQs (offline):\n');
-    var made = 0;
-    for (final sentence in sentences) {
-      if (made >= 8) break;
-      final lower = sentence.toLowerCase();
-      String? answer;
-      for (final k in keywords) {
-        if (lower.contains(k)) {
-          answer = k;
-          break;
-        }
-      }
-      if (answer == null) continue;
-      final distractors = keywords.where((k) => k != answer).toList()
-        ..shuffle(rnd);
-      final options = [answer, ...distractors.take(3)]..shuffle(rnd);
-      final question = sentence.replaceFirst(
-          RegExp(RegExp.escape(answer), caseSensitive: false), '_____');
-      out.writeln('\nQ${made + 1}. $question');
-      for (var i = 0; i < options.length; i++) {
-        out.writeln('   ${'ABCD'[i]}. ${options[i]}');
-      }
-      out.writeln(
-          '   Answer: ${'ABCD'[options.indexOf(answer)]}. $answer');
-      made++;
-    }
-    if (made == 0) return 'Could not build MCQs from this text offline.';
-    return out.toString();
-  }
-
-  /// Offline flashcards from "term: definition" lines, "X is defined as…"
-  /// sentences and short heading lines.
-  List<(String, String)> _offlineFlashcards(String text) {
-    final cards = <(String, String)>[];
-    final lines = text
-        .split('\n')
-        .map((s) => s.trim())
-        .where((s) => s.isNotEmpty)
-        .toList();
-    for (var i = 0; i < lines.length && cards.length < 20; i++) {
-      final line = lines[i];
-      final colon = RegExp(r'^([A-Za-z][A-Za-z ]{2,40})\s*[:\-–]\s*(.{20,})$')
-          .firstMatch(line);
-      if (colon != null) {
-        cards.add((colon.group(1)!.trim(), colon.group(2)!.trim()));
-        continue;
-      }
-      final defined = RegExp(
-              r'^(.{3,60}?)\s+(?:is defined as|means|refers to)\s+(.{15,})$',
-              caseSensitive: false)
-          .firstMatch(line);
-      if (defined != null) {
-        cards.add((defined.group(1)!.trim(), defined.group(2)!.trim()));
-        continue;
-      }
-      // Short heading line followed by a longer explanation line.
-      if (line.length <= 45 &&
-          !line.endsWith('.') &&
-          i + 1 < lines.length &&
-          lines[i + 1].length > 45) {
-        cards.add((line, lines[i + 1]));
-      }
-    }
-    return cards;
-  }
-
-  Future<void> _aiSheet() async {
-    final chatCtrl = TextEditingController();
-    var output = '';
-    var busy = false;
-    var cards = <(String, String)>[];
-    final flipped = <int>{};
-    var hasKey = await _geminiKey() != null;
-    if (!mounted) return;
-
-    await showModalBottomSheet<void>(
-      context: context,
-      shape: _sheetShape,
-      isScrollControlled: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) {
-          Future<void> run(String action) async {
-            final contextText = await _allText(maxChars: 12000);
-            if (contextText.trim().isEmpty) {
-              setLocal(() => output =
-                  'No extractable text found. This looks like a scanned '
-                  'PDF — run OCR first, then come back.');
-              return;
-            }
-            setLocal(() {
-              busy = true;
-              output = '';
-              cards = [];
-              flipped.clear();
-            });
-            final key = await _geminiKey();
-            String result;
-            if (key != null) {
-              final prompt = switch (action) {
-                'summary' =>
-                  'Summarise this document in simple English with bullet '
-                      'key points for a student:\n\n$contextText',
-                'mcq' =>
-                  'Make 8 multiple choice questions (4 options, mark the '
-                      'correct answer) from this document:\n\n$contextText',
-                'flashcards' =>
-                  'Make 10 flashcards from this document. Format each as '
-                      '"Q: ...\nA: ..." separated by a blank line:\n\n'
-                      '$contextText',
-                _ =>
-                  'Answer using only this document. If the answer is not '
-                      'in it, say so.\n\nDocument:\n$contextText\n\n'
-                      'Question: ${chatCtrl.text.trim()}',
-              };
-              result = await _gemini(key, prompt) ??
-                  'Gemini did not respond. Check internet / API key, or '
-                      'remove the key to use offline study tools.';
-              if (action == 'flashcards') {
-                cards = _parseFlashcards(result);
-                if (cards.isEmpty) cards = _offlineFlashcards(contextText);
-              }
-            } else {
-              // Fully offline fallbacks.
-              switch (action) {
-                case 'summary':
-                  result = _offlineSummary(contextText);
-                  break;
-                case 'mcq':
-                  result = _offlineMcqs(contextText);
-                  break;
-                case 'flashcards':
-                  cards = _offlineFlashcards(contextText);
-                  result = cards.isEmpty
-                      ? 'No definitions or headings found for flashcards. '
-                          'Add a Gemini key for AI flashcards.'
-                      : 'Tap a card to flip it.';
-                  break;
-                default:
-                  result = _offlineAnswer(chatCtrl.text.trim(), contextText);
-              }
-            }
-            if (ctx.mounted) {
-              setLocal(() {
-                busy = false;
-                output = cleanExtractedText(result);
-                cards = [
-                  for (final c in cards)
-                    (cleanExtractedText(c.$1), cleanExtractedText(c.$2))
-                ];
-              });
-            }
-            if (mounted) {
-              showActionFeedback(context, FeedbackKind.success,
-                  message: 'AI ready', big: false);
-            }
-          }
-
-          return _sheet(
-            ctx,
-            'AI study help',
-            SizedBox(
-              height: MediaQuery.of(ctx).size.height * 0.68,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Icon(hasKey ? Icons.cloud_done : Icons.cloud_off,
-                          size: 18,
-                          color: hasKey
-                              ? const Color(0xFF00B4A2)
-                              : kMuted),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          hasKey
-                              ? 'Online AI on — your own Gemini key, internet se chal raha hai'
-                              : 'Offline study tools ready — Summary, MCQ, Flashcards bina internet. Online AI ke liye apni Gemini key add karo (optional)',
-                          style: const TextStyle(color: kMuted),
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: () async {
-                          final saved = await _geminiKeyDialog();
-                          hasKey = saved;
-                          setLocal(() {});
-                        },
-                        child: Text(hasKey ? 'Change key' : 'Add my key'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(spacing: 8, runSpacing: 8, children: [
-                    FilledButton.icon(
-                      onPressed: busy ? null : () => run('summary'),
-                      icon: const Icon(Icons.summarize),
-                      label: const Text('Summary'),
-                    ),
-                    FilledButton.icon(
-                      onPressed: busy ? null : () => run('mcq'),
-                      icon: const Icon(Icons.quiz),
-                      label: const Text('MCQ'),
-                    ),
-                    FilledButton.icon(
-                      onPressed: busy ? null : () => run('flashcards'),
-                      icon: const Icon(Icons.style),
-                      label: const Text('Flashcards'),
-                    ),
-                  ]),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: chatCtrl,
-                          decoration: const InputDecoration(
-                            hintText: 'Ask about this PDF…',
-                            prefixIcon: Icon(Icons.chat_bubble_outline),
-                          ),
-                          onSubmitted: (_) {
-                            if (!busy) run('chat');
-                          },
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      FilledButton(
-                        style: FilledButton.styleFrom(
-                            minimumSize: const Size(64, 52)),
-                        onPressed: busy ? null : () => run('chat'),
-                        child: const Icon(Icons.send),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  if (busy) const LinearProgressIndicator(),
-                  Expanded(
-                    child: SingleChildScrollView(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (output.isNotEmpty)
-                            SelectableText(output,
-                                style: const TextStyle(
-                                    height: 1.5,
-                                    letterSpacing: 0,
-                                    fontFamilyFallback: kFontFallback)),
-                          for (var i = 0; i < cards.length; i++)
-                            Card(
-                              color: flipped.contains(i)
-                                  ? const Color(0xFFE6FBF3)
-                                  : const Color(0xFFF1EAFE),
-                              child: ListTile(
-                                leading: Icon(
-                                    flipped.contains(i)
-                                        ? Icons.lightbulb
-                                        : Icons.help_outline,
-                                    color: kPrimary),
-                                title: Text(
-                                    flipped.contains(i)
-                                        ? cards[i].$2
-                                        : cards[i].$1,
-                                    style: const TextStyle(
-                                        letterSpacing: 0,
-                                        fontFamilyFallback:
-                                            kFontFallback)),
-                                subtitle: Text(flipped.contains(i)
-                                    ? 'Answer — tap to flip back'
-                                    : 'Tap to see answer'),
-                                onTap: () => setLocal(() {
-                                  flipped.contains(i)
-                                      ? flipped.remove(i)
-                                      : flipped.add(i);
-                                }),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  List<(String, String)> _parseFlashcards(String text) {
-    final cards = <(String, String)>[];
-    final re = RegExp(r'Q:\s*(.+?)\nA:\s*(.+?)(?=\n\s*\n|\nQ:|$)',
-        dotAll: true);
-    for (final m in re.allMatches(text)) {
-      cards.add((m.group(1)!.trim(), m.group(2)!.trim()));
-    }
-    return cards;
-  }
-
-  /// Offline "chat": return the sentences most relevant to the question.
-  String _offlineAnswer(String question, String text) {
-    if (question.isEmpty) return 'Type a question first.';
-    final qWords = question
-        .toLowerCase()
-        .split(RegExp(r'[^a-z]+'))
-        .where((w) => w.length >= 4 && !_stopWords.contains(w))
-        .toSet();
-    final scored = <(double, String)>[];
-    for (final s in _sentences(text)) {
-      final lower = s.toLowerCase();
-      var score = 0.0;
-      for (final w in qWords) {
-        if (lower.contains(w)) score++;
-      }
-      if (score > 0) scored.add((score, s));
-    }
-    if (scored.isEmpty) {
-      return 'Offline mode could not find this in the document. '
-          'Add a Gemini key for full AI chat, or try Summary.';
-    }
-    scored.sort((a, b) => b.$1.compareTo(a.$1));
-    return 'From the document (offline):\n\n'
-        '${scored.take(4).map((s) => '• ${s.$2}').join('\n\n')}';
-  }
-
-  Future<bool> _geminiKeyDialog() async {
-    final ctrl = TextEditingController(text: await _geminiKey() ?? '');
-    if (!mounted) return false;
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-        title: const Text('Gemini API key'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Optional. With a key, AI chat, summary, MCQ, flashcards and '
-              'translation use Gemini. Without it, offline study tools are '
-              'used. The key is stored only on this phone.',
-              style: TextStyle(height: 1.45, color: kMuted),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: ctrl,
-              obscureText: true,
-              decoration: const InputDecoration(
-                  hintText: 'Paste Gemini API key',
-                  prefixIcon: Icon(Icons.key)),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              final p = await SharedPreferences.getInstance();
-              await p.remove('gemini_key');
-              if (ctx.mounted) Navigator.pop(ctx, false);
-            },
-            child: const Text('Remove key'),
-          ),
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancel')),
-          FilledButton(
-            style: FilledButton.styleFrom(minimumSize: const Size(90, 48)),
-            onPressed: () async {
-              final p = await SharedPreferences.getInstance();
-              await p.setString('gemini_key', ctrl.text.trim());
-              if (ctx.mounted) Navigator.pop(ctx, true);
-            },
-            child: const Text('Save key'),
-          ),
-        ],
-      ),
-    );
-    return saved ?? (await _geminiKey() != null);
   }
 
   // ----- building the edited PDF (annotations burned in) -----

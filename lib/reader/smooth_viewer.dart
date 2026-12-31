@@ -55,7 +55,6 @@ class SmoothPdfViewer extends StatefulWidget {
 
   /// Called with the 0-based page whenever the visible page changes.
   final ValueChanged<int>? onPageChanged;
-  final VoidCallback? onAiTap;
 
   /// One-screen read+edit: overlay (ink / photos / notes, in page
   /// fractions) drawn on the same PdfViewer page. Entering edit mode
@@ -79,7 +78,6 @@ class SmoothPdfViewer extends StatefulWidget {
     this.initialPage = 0,
     this.colorMode = SmoothColorMode.light,
     this.onPageChanged,
-    this.onAiTap,
     this.pageOverlayBuilder,
     this.interactionEnabled = true,
     this.pageTurns = const [],
@@ -399,21 +397,6 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
                 widget.onPageChanged?.call(pageNumber - 1);
               },
             ),
-            ),
-          ),
-        ),
-        // AI study help button where the page pill was (percent bar stays).
-        Positioned(
-          right: 14,
-          bottom: 14,
-          child: Material(
-            color: const Color(0xFF6C4CF1),
-            shape: const CircleBorder(),
-            elevation: 4,
-            child: IconButton(
-              tooltip: 'AI study help',
-              icon: const Icon(Icons.auto_awesome, color: Colors.white),
-              onPressed: widget.onAiTap,
             ),
           ),
         ),
