@@ -151,7 +151,7 @@ jobs:
         run: |
           unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -i NotoSansDevanagari
           unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -E 'res/mipmap-[^/]+/ic_launcher(_round|_foreground|_background)?\.(png|xml)'
-          test "$(unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -cE 'res/mipmap-(mdpi|hdpi|xhdpi|xxhdpi|xxxhdpi)/ic_launcher\.png')" = "5"
+          test "$(unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -cE 'res/mipmap-(mdpi|hdpi|xhdpi|xxhdpi|xxxhdpi)(-v4)?/ic_launcher\.png')" = "5"
           AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)
           "$AAPT2" dump badging build/app/outputs/flutter-apk/app-release.apk | grep -E "^(package|application:|application-label:|launchable-activity:)"
           "$AAPT2" dump badging build/app/outputs/flutter-apk/app-release.apk | grep -q "icon='res/mipmap"
