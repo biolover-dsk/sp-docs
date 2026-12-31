@@ -410,6 +410,17 @@ class _PageRef {
 /// A drawn annotation. Points are normalised (0..1) to the full page, so
 /// they survive zoom, rotation of the view and different screen sizes.
 class _Stroke {
+  bool locked = false;
+  Rect get bounds {
+    var l = 1.0, t = 1.0, r = 0.0, b = 0.0;
+    for (final q in pts) {
+      l = math.min(l, q.dx); t = math.min(t, q.dy);
+      r = math.max(r, q.dx); b = math.max(b, q.dy);
+    }
+    // Minimum tappable box for dots / thin lines.
+    return Rect.fromLTRB(math.max(0, l - 0.02), math.max(0, t - 0.02),
+        math.min(1, r + 0.02), math.min(1, b + 0.02));
+  }
   int page;
   _Tool tool;
   int color; // ARGB
@@ -423,6 +434,7 @@ class _Stroke {
         'c': color,
         'w': width,
         'pts': pts.map((o) => [o.dx, o.dy]).toList(),
+        'locked': locked,
       };
 
   factory _Stroke.fromJson(Map<String, dynamic> j) => _Stroke(
@@ -435,21 +447,23 @@ class _Stroke {
             .map((e) => Offset((e[0] as num).toDouble(),
                 (e[1] as num).toDouble()))
             .toList(),
-      );
+      )..locked = j['locked'] == true;
 }
 
 class _Note {
+  bool locked = false;
   int page;
   double x, y; // normalised pin position
   String text;
   _Note(this.page, this.x, this.y, this.text);
-  Map<String, dynamic> toJson() => {'p': page, 'x': x, 'y': y, 't': text};
+  Map<String, dynamic> toJson() =>
+      {'p': page, 'x': x, 'y': y, 't': text, 'locked': locked};
   factory _Note.fromJson(Map<String, dynamic> j) => _Note(
         (j['p'] as num?)?.toInt() ?? 0,
         (j['x'] as num?)?.toDouble() ?? 0.5,
         (j['y'] as num?)?.toDouble() ?? 0.5,
         cleanExtractedText('${j['t'] ?? ''}'),
-      );
+      )..locked = j['locked'] == true;
 }
 
 class _Bookmark {
@@ -469,6 +483,7 @@ class _Bookmark {
 /// to the page. Kept in memory (and burned in on save); photo bytes are
 /// deliberately not stored in SharedPreferences.
 class _OverlayImage {
+  bool locked = false;
   int page;
   Uint8List bytes;
   double x = 0.25, y = 0.25, w = 0.5, h = 0.35;
@@ -587,6 +602,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
   int _erasePage = 0;
   int? _inkPointer; // active drawing finger; others are ignored
   _OverlayImage? _selectedImage;
+  _Stroke? _selectedStroke;
+  _Note? _selectedNote;
+  // Visual crop (drag handles on the page/photo itself, no sliders).
+  bool _cropMode = false;
+  _OverlayImage? _cropImage; // null = cropping the page
+  Rect _cropRect = const Rect.fromLTRB(0, 0, 1, 1); // fractions
+  bool _cropAll = false;
+  Offset? _tapDownPos;
+  DateTime? _tapDownAt;
   bool _keepAspect = true; // photo resize keeps its shape
   double _imgStartW = 0, _imgStartH = 0, _imgStartX = 0, _imgStartY = 0;
   Offset _imgFocalStart = Offset.zero;
@@ -598,7 +622,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
   bool _chromeVisible = true;
   bool? _wasLandscape;
   bool get _chromeShown =>
-      _chromeVisible || _tool != _Tool.none || _selectedImage != null;
+      _chromeVisible || _tool != _Tool.none || _selectedImage != null ||
+      _selectedStroke != null || _selectedNote != null || _cropMode;
   bool get _isLandscape {
     final size = MediaQuery.of(context).size;
     return size.width > size.height;
@@ -608,7 +633,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   double get _pageInset => _isLandscape ? 0 : 8;
 
   void _toggleChrome() {
-    if (_tool != _Tool.none || _selectedImage != null) return;
+    if (_tool != _Tool.none || _selectedImage != null || _cropMode) return;
     setState(() => _chromeVisible = !_chromeVisible);
   }
 
@@ -1331,6 +1356,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
             if (!thumb && interactive && _images.isNotEmpty)
               ..._overlayImageWidgets(index, w, h),
             if (!thumb && interactive && _notes.isNotEmpty) ..._notePins(index, w, h),
+            if (!thumb && interactive) ..._strokeSelectionWidgets(index, w, h),
+            if (!thumb && interactive && _editMode && _tool == _Tool.none && !_cropMode)
+              _selectTapLayer(index, w, h),
+            if (!thumb && interactive) ..._cropOverlayWidgets(index, w, h),
             if (!thumb && interactive && _tool != _Tool.none)
               Positioned.fill(
                 // Listener, not a pan GestureDetector: ink starts instantly
@@ -1430,7 +1459,20 @@ class _ReaderScreenState extends State<ReaderScreen> {
         left: n.x * w - 14,
         top: n.y * h - 14,
         child: GestureDetector(
-          onTap: () => _showNote(n),
+          onTap: () {
+            setState(() { _clearSelection(); _selectedNote = n; });
+            _showNote(n);
+          },
+          onPanUpdate: n.locked
+              ? null
+              : (d) => setState(() {
+                    _clearSelection();
+                    _selectedNote = n;
+                    n.x = (n.x + d.delta.dx / w).clamp(0.0, 1.0);
+                    n.y = (n.y + d.delta.dy / h).clamp(0.0, 1.0);
+                    _markEdited();
+                  }),
+          onPanEnd: (_) => _persistAnnotations(),
           child: Container(
             width: 28,
             height: 28,
@@ -1456,6 +1498,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       final fullH = boxH / math.max(0.1, 1 - im.cropT - im.cropB);
 
       void resizeTo(double newW, double newH) {
+        if (im.locked) return;
         final ratio = im.h / im.w;
         im.w = newW.clamp(0.08, 1 - im.x);
         im.h = _keepAspect
@@ -1474,7 +1517,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
           children: [
             Positioned.fill(
               child: GestureDetector(
-                onTap: () => setState(() => _selectedImage = im),
+                onTap: () => setState(() {
+                  _clearSelection();
+                  _selectedImage = im;
+                }),
                 onScaleStart: _tool == _Tool.none
                     ? (d) {
                         _selectedImage = im;
@@ -1490,7 +1536,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                           _selectedImage = im;
                           if (d.pointerCount >= 2 || d.scale != 1.0) {
                             resizeTo(_imgStartW * d.scale, _imgStartH * d.scale);
-                          } else {
+                          } else if (!im.locked) {
                             final delta = d.focalPoint - _imgFocalStart;
                             im.x = (_imgStartX + delta.dx / w).clamp(0.0, 1 - im.w);
                             im.y = (_imgStartY + delta.dy / h).clamp(0.0, 1 - im.h);
@@ -1503,7 +1549,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   child: Container(
                     decoration: BoxDecoration(
                       border: Border.all(
-                        color: selected ? kPrimary : Colors.transparent,
+                        color: selected
+                              ? (im.locked
+                                  ? const Color(0xFFFFB703)
+                                  : kPrimary)
+                              : Colors.transparent,
                         width: 2.5,
                       ),
                       borderRadius: BorderRadius.circular(6),
@@ -1526,26 +1576,37 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 ),
               ),
             ),
-            if (selected && _tool == _Tool.none)
-              Positioned(
-                right: -15,
-                bottom: -15,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onPanUpdate: (d) => setState(() {
-                    resizeTo(im.w + d.delta.dx / w, im.h + d.delta.dy / h);
-                  }),
-                  child: Container(
-                    width: 32,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      color: kPrimary,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: Colors.white, width: 2.5),
-                      boxShadow: const [
-                        BoxShadow(color: Colors.black26, blurRadius: 5)
-                      ],
-                    ),
+            if (selected && _tool == _Tool.none && !im.locked)
+              for (final (cx, cy) in const [
+                (0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)
+              ])
+                Positioned(
+                  left: cx * boxW - 15,
+                  top: cy * boxH - 15,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onPanUpdate: (d) => setState(() {
+                      // Drag any corner: opposite corner stays fixed.
+                      final dw = (cx == 1 ? d.delta.dx : -d.delta.dx) / w;
+                      final dh = (cy == 1 ? d.delta.dy : -d.delta.dy) / h;
+                      final oldW = im.w, oldH = im.h;
+                      resizeTo(im.w + dw, im.h + dh);
+                      if (cx == 0) {
+                        im.x = (im.x + (oldW - im.w)).clamp(0.0, 1 - im.w);
+                      }
+                      if (cy == 0) {
+                        im.y = (im.y + (oldH - im.h)).clamp(0.0, 1 - im.h);
+                      }
+                    }),
+                    child: _handleDot(Icons.open_in_full),
+                  ),
+                ),
+            if (selected && im.locked)
+              const Positioned(
+                left: -8, top: -8,
+                child: Icon(Icons.lock,
+                    size: 18, color: Color(0xFFFFB703)),
+              ),
                     child: const Icon(Icons.open_in_full,
                         size: 16, color: Colors.white),
                   ),
@@ -1555,6 +1616,439 @@ class _ReaderScreenState extends State<ReaderScreen> {
         ),
       );
     }).toList();
+  }
+
+
+  // ----- select / move / resize / lock edited objects (pen OFF) -----
+
+  void _clearSelection() {
+    _selectedImage = null;
+    _selectedStroke = null;
+    _selectedNote = null;
+  }
+
+  /// Tap (pen off) on anything already written/placed selects it:
+  /// topmost photo first, then note pin, then nearest drawing.
+  void _selectAt(int page, Offset f) {
+    for (final im in _images.reversed) {
+      if (im.page == page &&
+          f.dx >= im.x && f.dx <= im.x + im.w &&
+          f.dy >= im.y && f.dy <= im.y + im.h) {
+        setState(() { _clearSelection(); _selectedImage = im; });
+        return;
+      }
+    }
+    for (final n in _notes.reversed) {
+      if (n.page == page && (Offset(n.x, n.y) - f).distance < 0.045) {
+        setState(() { _clearSelection(); _selectedNote = n; });
+        return;
+      }
+    }
+    _Stroke? best;
+    var bestD = 0.04;
+    for (final st in _strokes.reversed) {
+      if (st.page != page) continue;
+      for (final q in st.pts) {
+        final d = (q - f).distance;
+        if (d < bestD) { bestD = d; best = st; }
+      }
+      if (best != null && st.bounds.contains(f)) break;
+    }
+    setState(() { _clearSelection(); _selectedStroke = best; });
+  }
+
+  /// Translucent tap catcher: scrolling still works (Listener never
+  /// joins the gesture arena); a short, still tap selects the object.
+  Widget _selectTapLayer(int page, double w, double h) {
+    return Positioned.fill(
+      child: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: (d) {
+          _tapDownPos = d.localPosition;
+          _tapDownAt = DateTime.now();
+        },
+        onPointerUp: (d) {
+          final down = _tapDownPos;
+          final at = _tapDownAt;
+          _tapDownPos = null;
+          if (down == null || at == null) return;
+          if ((d.localPosition - down).distance > 14) return;
+          if (DateTime.now().difference(at).inMilliseconds > 450) return;
+          _selectAt(page, Offset(d.localPosition.dx / w,
+              d.localPosition.dy / h));
+        },
+      ),
+    );
+  }
+
+  Widget _handleDot(IconData icon, {Color color = kPrimary}) => Container(
+        width: 30, height: 30,
+        decoration: BoxDecoration(
+          color: color, shape: BoxShape.circle,
+          border: Border.all(color: Colors.white, width: 2.5),
+          boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 5)],
+        ),
+        child: Icon(icon, size: 15, color: Colors.white),
+      );
+
+  /// Selection box around a drawing: drag inside = move, corner dot =
+  /// resize (scale about the opposite corner), lock freezes both.
+  List<Widget> _strokeSelectionWidgets(int page, double w, double h) {
+    final st = _selectedStroke;
+    if (st == null || st.page != page || _tool != _Tool.none) return const [];
+    final b = st.bounds;
+    return [
+      Positioned(
+        left: b.left * w, top: b.top * h,
+        width: b.width * w, height: b.height * h,
+        child: Stack(clipBehavior: Clip.none, children: [
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanUpdate: st.locked
+                  ? null
+                  : (d) => setState(() {
+                        final dx = d.delta.dx / w, dy = d.delta.dy / h;
+                        final nb = st.bounds;
+                        final cdx = dx.clamp(-nb.left, 1 - nb.right);
+                        final cdy = dy.clamp(-nb.top, 1 - nb.bottom);
+                        st.pts = st.pts
+                            .map((q) => q + Offset(cdx, cdy)).toList();
+                        _markEdited();
+                      }),
+              onPanEnd: (_) => _persistAnnotations(),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: kPrimary.withValues(alpha: 0.06),
+                  border: Border.all(
+                      color: st.locked
+                          ? const Color(0xFFFFB703) : kPrimary,
+                      width: 2),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: st.locked
+                    ? const Align(
+                        alignment: Alignment.topLeft,
+                        child: Icon(Icons.lock,
+                            size: 16, color: Color(0xFFFFB703)))
+                    : null,
+              ),
+            ),
+          ),
+          if (!st.locked)
+            Positioned(
+              right: -15, bottom: -15,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onPanUpdate: (d) => setState(() {
+                  final nb = st.bounds;
+                  final sx = ((nb.width * w + d.delta.dx) /
+                          math.max(1.0, nb.width * w)).clamp(0.5, 2.0);
+                  final sy = ((nb.height * h + d.delta.dy) /
+                          math.max(1.0, nb.height * h)).clamp(0.5, 2.0);
+                  final k = math.max(sx, sy) == sx && d.delta.dx.abs() >= d.delta.dy.abs()
+                      ? sx : sy;
+                  st.pts = st.pts.map((q) => Offset(
+                        (nb.left + (q.dx - nb.left) * k).clamp(0.0, 1.0),
+                        (nb.top + (q.dy - nb.top) * k).clamp(0.0, 1.0),
+                      )).toList();
+                  _markEdited();
+                }),
+                onPanEnd: (_) => _persistAnnotations(),
+                child: _handleDot(Icons.open_in_full),
+              ),
+            ),
+        ]),
+      ),
+    ];
+  }
+
+  Widget _selectedObjectBar() {
+    final st = _selectedStroke;
+    final note = _selectedNote;
+    final locked = st?.locked ?? note?.locked ?? false;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.white, borderRadius: BorderRadius.circular(18),
+        boxShadow: [BoxShadow(
+            color: Colors.black.withValues(alpha: 0.12), blurRadius: 10)],
+      ),
+      child: Row(children: [
+        Icon(st != null ? Icons.draw : Icons.sticky_note_2, color: kPrimary),
+        const SizedBox(width: 6),
+        Text(st != null ? 'Drawing' : 'Note',
+            style: const TextStyle(fontWeight: FontWeight.w800)),
+        if (st != null) ...[
+          const SizedBox(width: 8),
+          const Text('Thickness', style: TextStyle(fontSize: 12)),
+          Expanded(
+            child: Slider(
+              value: (st.width * 1000).clamp(1, 20),
+              min: 1, max: 20, divisions: 19,
+              label: '${(st.width * 1000).round()}',
+              onChanged: locked
+                  ? null
+                  : (v) => setState(() {
+                        st.width = v / 1000;
+                        _inkSize = v;
+                        _markEdited();
+                      }),
+              onChangeEnd: (_) => _persistAnnotations(),
+            ),
+          ),
+        ] else
+          const Expanded(child: SizedBox()),
+        IconButton(
+          tooltip: locked ? 'Unlock' : 'Lock (move/resize band)',
+          icon: Icon(locked ? Icons.lock : Icons.lock_open,
+              color: locked ? const Color(0xFFFFB703) : kPrimary),
+          onPressed: () => setState(() {
+            if (st != null) st.locked = !st.locked;
+            if (note != null) note.locked = !note.locked;
+            _markEdited();
+            _persistAnnotations();
+          }),
+        ),
+        IconButton(
+          tooltip: 'Delete',
+          icon: const Icon(Icons.delete, color: Color(0xFFE63946)),
+          onPressed: locked
+              ? null
+              : () => setState(() {
+                    if (st != null) _strokes.remove(st);
+                    if (note != null) _notes.remove(note);
+                    _clearSelection();
+                    _markEdited();
+                    _persistAnnotations();
+                  }),
+        ),
+        IconButton(
+          tooltip: 'Done',
+          icon: const Icon(Icons.check_circle, color: Color(0xFF00B4A2)),
+          onPressed: () => setState(_clearSelection),
+        ),
+      ]),
+    );
+  }
+
+  // ----- visual crop: dots on all sides/corners, drag inward -----
+
+  void _startPageCrop() {
+    if (_pageCount == 0) return;
+    _useEditLayout();
+    final ref = _pages[_current];
+    setState(() {
+      _tool = _Tool.none;
+      _clearSelection();
+      _cropMode = true;
+      _cropImage = null;
+      _cropAll = false;
+      _cropRect = Rect.fromLTRB(ref.cropL, ref.cropT,
+          1 - ref.cropR, 1 - ref.cropB);
+    });
+    showActionFeedback(context, FeedbackKind.edit,
+        message: 'Dots ko andar kheecho, fir Crop dabao', big: false);
+  }
+
+  void _startPhotoCrop(_OverlayImage im) {
+    setState(() {
+      _tool = _Tool.none;
+      _clearSelection();
+      _selectedImage = im;
+      _cropMode = true;
+      _cropImage = im;
+      _cropRect = const Rect.fromLTRB(0, 0, 1, 1);
+    });
+  }
+
+  void _applyCrop() {
+    final r = _cropRect;
+    final im = _cropImage;
+    if (im != null) {
+      // Shrink the photo box to the kept region: crops instantly.
+      setState(() {
+        final ow = 1 - im.cropL - im.cropR;
+        final oh = 1 - im.cropT - im.cropB;
+        im.cropL += r.left * ow;
+        im.cropR += (1 - r.right) * ow;
+        im.cropT += r.top * oh;
+        im.cropB += (1 - r.bottom) * oh;
+        im.x += r.left * im.w;
+        im.y += r.top * im.h;
+        im.w *= r.width;
+        im.h *= r.height;
+        _cropMode = false;
+        _cropImage = null;
+        _selectedImage = im;
+        _markEdited();
+      });
+      showActionFeedback(context, FeedbackKind.edit,
+          message: 'Photo cropped', big: false);
+      return;
+    }
+    final all = _cropAll;
+    setState(() {
+      final targets = all ? _pages : [_pages[_current]];
+      for (final p in targets) {
+        p.cropL = r.left; p.cropT = r.top;
+        p.cropR = 1 - r.right; p.cropB = 1 - r.bottom;
+      }
+      _cropMode = false;
+      _clearSelection();
+      _markEdited();
+    });
+    showActionFeedback(context, FeedbackKind.edit,
+        message: all ? 'All pages cropped' : 'Page cropped', big: false);
+    _reloadAfterStructural(_current);
+  }
+
+  /// Crop frame over the current page (or the photo being cropped):
+  /// dark outside, 8 dots (4 corners + 4 sides) drag inward/outward,
+  /// drag inside moves the frame.
+  List<Widget> _cropOverlayWidgets(int page, double w, double h) {
+    if (!_cropMode) return const [];
+    final im = _cropImage;
+    final Rect base;
+    if (im != null) {
+      if (im.page != page) return const [];
+      base = Rect.fromLTWH(im.x, im.y, im.w, im.h);
+    } else {
+      if (page != _current) return const [];
+      base = const Rect.fromLTRB(0, 0, 1, 1);
+    }
+    final r = Rect.fromLTRB(
+      base.left + _cropRect.left * base.width,
+      base.top + _cropRect.top * base.height,
+      base.left + _cropRect.right * base.width,
+      base.top + _cropRect.bottom * base.height,
+    );
+    void dragEdge(Offset delta, {bool l = false, bool t = false,
+        bool rr = false, bool b = false, bool move = false}) {
+      setState(() {
+        var c = _cropRect;
+        final dx = delta.dx / (w * base.width);
+        final dy = delta.dy / (h * base.height);
+        if (move) {
+          final nx = (c.left + dx).clamp(0.0, 1 - c.width);
+          final ny = (c.top + dy).clamp(0.0, 1 - c.height);
+          c = Rect.fromLTWH(nx, ny, c.width, c.height);
+        } else {
+          var nl = c.left, nt = c.top, nr = c.right, nb = c.bottom;
+          if (l) nl = (nl + dx).clamp(0.0, nr - 0.08);
+          if (rr) nr = (nr + dx).clamp(nl + 0.08, 1.0);
+          if (t) nt = (nt + dy).clamp(0.0, nb - 0.08);
+          if (b) nb = (nb + dy).clamp(nt + 0.08, 1.0);
+          c = Rect.fromLTRB(nl, nt, nr, nb);
+        }
+        _cropRect = c;
+      });
+    }
+
+    Widget dim(Rect d) => Positioned(
+          left: d.left * w, top: d.top * h,
+          width: math.max(0, d.width * w), height: math.max(0, d.height * h),
+          child: Container(color: Colors.black.withValues(alpha: 0.45)),
+        );
+    Widget dot(double fx, double fy,
+            {bool l = false, bool t = false, bool rr = false, bool b = false}) =>
+        Positioned(
+          left: fx * w - 15, top: fy * h - 15,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onPanUpdate: (d) => dragEdge(d.delta, l: l, t: t, rr: rr, b: b),
+            child: Container(
+              width: 30, height: 30,
+              decoration: BoxDecoration(
+                color: Colors.white, shape: BoxShape.circle,
+                border: Border.all(color: kPrimary, width: 3),
+                boxShadow: const [
+                  BoxShadow(color: Colors.black26, blurRadius: 5)],
+              ),
+            ),
+          ),
+        );
+    return [
+      dim(Rect.fromLTRB(base.left, base.top, base.right, r.top)),
+      dim(Rect.fromLTRB(base.left, r.bottom, base.right, base.bottom)),
+      dim(Rect.fromLTRB(base.left, r.top, r.left, r.bottom)),
+      dim(Rect.fromLTRB(r.right, r.top, base.right, r.bottom)),
+      Positioned(
+        left: r.left * w, top: r.top * h,
+        width: r.width * w, height: r.height * h,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onPanUpdate: (d) => dragEdge(d.delta, move: true),
+          child: Container(
+            decoration: BoxDecoration(
+              border: Border.all(color: Colors.white, width: 2.5),
+              boxShadow: [BoxShadow(
+                  color: kPrimary.withValues(alpha: 0.35), blurRadius: 0,
+                  spreadRadius: 1)],
+            ),
+            child: CustomPaint(painter: _CropGridPainter()),
+          ),
+        ),
+      ),
+      dot(r.left, r.top, l: true, t: true),
+      dot(r.center.dx, r.top, t: true),
+      dot(r.right, r.top, rr: true, t: true),
+      dot(r.left, r.center.dy, l: true),
+      dot(r.right, r.center.dy, rr: true),
+      dot(r.left, r.bottom, l: true, b: true),
+      dot(r.center.dx, r.bottom, b: true),
+      dot(r.right, r.bottom, rr: true, b: true),
+    ];
+  }
+
+  Widget _cropBar() {
+    final isPhoto = _cropImage != null;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white, borderRadius: BorderRadius.circular(18),
+        boxShadow: [BoxShadow(
+            color: Colors.black.withValues(alpha: 0.12), blurRadius: 10)],
+      ),
+      child: Row(children: [
+        const Icon(Icons.crop, color: kPrimary),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            isPhoto ? 'Crop photo — dots andar kheecho'
+                : 'Crop page ${_current + 1} — dots andar kheecho',
+            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+          ),
+        ),
+        if (!isPhoto) ...[
+          const Text('All', style: TextStyle(fontSize: 12)),
+          Switch(
+            value: _cropAll,
+            onChanged: (v) => setState(() => _cropAll = v),
+          ),
+        ],
+        TextButton(
+          onPressed: () => setState(
+              () => _cropRect = const Rect.fromLTRB(0, 0, 1, 1)),
+          child: const Text('Reset'),
+        ),
+        TextButton(
+          onPressed: () => setState(() {
+            _cropMode = false;
+            _cropImage = null;
+          }),
+          child: const Text('Cancel'),
+        ),
+        FilledButton.icon(
+          style: FilledButton.styleFrom(minimumSize: const Size(90, 44)),
+          onPressed: _applyCrop,
+          icon: const Icon(Icons.crop, size: 18),
+          label: const Text('Crop'),
+        ),
+      ]),
+    );
   }
 
   // ----- drawing gestures -----
@@ -1619,8 +2113,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   void _eraseAt(int page, Offset p) {
     final before = _strokes.length;
-    _strokes.removeWhere(
-        (s) => s.page == page && s.pts.any((q) => (q - p).distance < 0.035));
+    _strokes.removeWhere((s) =>
+        !s.locked && s.page == page && s.pts.any((q) => (q - p).distance < 0.035));
     if (_strokes.length != before) {
       _markEdited();
       if (mounted) setState(() {});
@@ -2033,6 +2527,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
         ),
         if (_images.isNotEmpty) ..._overlayImageWidgets(index, w, h),
         if (_notes.isNotEmpty) ..._notePins(index, w, h),
+        ..._strokeSelectionWidgets(index, w, h),
+        if (_editMode && _tool == _Tool.none && !_cropMode)
+          _selectTapLayer(index, w, h),
+        ..._cropOverlayWidgets(index, w, h),
         if (_tool != _Tool.none)
           Positioned.fill(
             child: Listener(
@@ -2088,7 +2586,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
       },
       pageTurns: [for (final r in _pages) (r.rotation ~/ 90) % 4],
       pageOverlayBuilder: _smoothPageOverlay,
-      interactionEnabled: _tool == _Tool.none && _selectedImage == null,
+      interactionEnabled: _tool == _Tool.none && _selectedImage == null &&
+          _selectedStroke == null && _selectedNote == null && !_cropMode,
     );
   }
 
@@ -2112,6 +2611,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _editMode = false;
       _tool = _Tool.none;
       _selectedImage = null;
+      _selectedStroke = null;
+      _selectedNote = null;
+      _cropMode = false;
+      _cropImage = null;
       _layout = _LayoutMode.smooth;
       _singleFromScroll = false;
       _pageZoomed = false;
@@ -2312,67 +2815,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
   }
 
-  Future<void> _cropImageDialog(_OverlayImage im) async {
-    var l = im.cropL, t = im.cropT, r = im.cropR, b = im.cropB;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) {
-          Widget slider(String label, double v, ValueChanged<double> f) =>
-              Row(children: [
-                SizedBox(width: 64, child: Text(label)),
-                Expanded(
-                  child: Slider(
-                    value: v,
-                    min: 0,
-                    max: 0.45,
-                    divisions: 45,
-                    label: '${(v * 100).round()}%',
-                    onChanged: (x) => setLocal(() => f(x)),
-                  ),
-                ),
-                Text('${(v * 100).round()}%'),
-              ]);
-          return AlertDialog(
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-            title: const Text('Crop photo'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                slider('Left', l, (v) => l = v),
-                slider('Top', t, (v) => t = v),
-                slider('Right', r, (v) => r = v),
-                slider('Bottom', b, (v) => b = v),
-              ],
-            ),
-            actions: [
-              TextButton(
-                  onPressed: () => Navigator.pop(ctx, false),
-                  child: const Text('Cancel')),
-              FilledButton(
-                style:
-                    FilledButton.styleFrom(minimumSize: const Size(90, 48)),
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Apply'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-    if (ok == true && mounted) {
-      setState(() {
-        im.cropL = l;
-        im.cropT = t;
-        im.cropR = r;
-        im.cropB = b;
-        _markEdited();
-      });
-      showActionFeedback(context, FeedbackKind.edit,
-          message: 'Photo cropped', big: false);
-    }
-  }
+  // Visual crop replaces the old slider dialog (see _cropOverlayWidgets).
+  void _cropImageDialog(_OverlayImage im) => _startPhotoCrop(im);
 
   Widget _selectedImageBar() {
     final im = _selectedImage!;
@@ -2397,31 +2841,42 @@ class _ReaderScreenState extends State<ReaderScreen> {
               value: im.w,
               min: 0.12,
               max: 1.0,
-              onChanged: (v) => setState(() {
+              onChanged: im.locked
+                ? null
+                : (v) => setState(() {
                 final ratio = im.h / im.w;
                 im.w = v;
                 im.h = (v * ratio).clamp(0.05, 1.0);
                 im.x = im.x.clamp(0.0, 1 - im.w);
                 im.y = im.y.clamp(0.0, 1 - im.h);
                 _markEdited();
-              }),
+                    }),
             ),
           ),
           IconButton(
-            tooltip: _keepAspect ? 'Keep aspect: ON' : 'Keep aspect: OFF',
-            icon: Icon(_keepAspect ? Icons.lock : Icons.lock_open,
+            tooltip: _keepAspect ? 'Keep shape: ON' : 'Keep shape: OFF',
+            icon: Icon(_keepAspect ? Icons.aspect_ratio : Icons.crop_free,
                 color: _keepAspect ? kPrimary : kMuted),
             onPressed: () => setState(() => _keepAspect = !_keepAspect),
           ),
           IconButton(
+            tooltip: im.locked ? 'Unlock photo' : 'Lock photo',
+            icon: Icon(im.locked ? Icons.lock : Icons.lock_open,
+                color: im.locked ? const Color(0xFFFFB703) : kPrimary),
+            onPressed: () => setState(() {
+              im.locked = !im.locked;
+              _markEdited();
+            }),
+          ),
+          IconButton(
             tooltip: 'Crop photo',
             icon: const Icon(Icons.crop),
-            onPressed: () => _cropImageDialog(im),
+            onPressed: im.locked ? null : () => _cropImageDialog(im),
           ),
           IconButton(
             tooltip: 'Rotate photo',
             icon: const Icon(Icons.rotate_right),
-            onPressed: () {
+            onPressed: im.locked ? null : () {
               setState(() {
                 im.rotation = (im.rotation + 90) % 360;
                 _markEdited();
@@ -2432,7 +2887,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           IconButton(
             tooltip: 'Delete photo',
             icon: const Icon(Icons.delete, color: Color(0xFFE63946)),
-            onPressed: () {
+            onPressed: im.locked ? null : () {
               setState(() {
                 _images.remove(im);
                 _selectedImage = null;
@@ -2445,7 +2900,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           IconButton(
             tooltip: 'Done',
             icon: const Icon(Icons.check_circle, color: Color(0xFF00B4A2)),
-            onPressed: () => setState(() => _selectedImage = null),
+            onPressed: () => setState(_clearSelection),
           ),
         ],
       ),
@@ -2473,90 +2928,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _persistAnnotations();
   }
 
-  Future<void> _cropPageDialog() async {
-    if (_pageCount == 0) return;
-    _useEditLayout();
-    final ref = _pages[_current];
-    var l = ref.cropL, t = ref.cropT, r = ref.cropR, b = ref.cropB;
-    var applyAll = false;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) {
-          Widget slider(String label, double v, ValueChanged<double> f) =>
-              Row(children: [
-                SizedBox(width: 64, child: Text(label)),
-                Expanded(
-                  child: Slider(
-                    value: v,
-                    min: 0,
-                    max: 0.45,
-                    divisions: 45,
-                    label: '${(v * 100).round()}%',
-                    onChanged: (x) => setLocal(() => f(x)),
-                  ),
-                ),
-                Text('${(v * 100).round()}%'),
-              ]);
-          return AlertDialog(
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-            title: Text('Crop page ${_current + 1}'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text(
-                    'Trim margins from the edges. The crop is applied when you save.',
-                    style: TextStyle(color: kMuted)),
-                const SizedBox(height: 8),
-                slider('Left', l, (v) => l = v),
-                slider('Top', t, (v) => t = v),
-                slider('Right', r, (v) => r = v),
-                slider('Bottom', b, (v) => b = v),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Apply to all pages'),
-                  value: applyAll,
-                  onChanged: (v) => setLocal(() => applyAll = v),
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => setLocal(() => l = t = r = b = 0),
-                child: const Text('Reset'),
-              ),
-              TextButton(
-                  onPressed: () => Navigator.pop(ctx, false),
-                  child: const Text('Cancel')),
-              FilledButton(
-                style:
-                    FilledButton.styleFrom(minimumSize: const Size(90, 48)),
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Apply'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-    if (ok == true && mounted) {
-      setState(() {
-        final targets = applyAll ? _pages : [ref];
-        for (final p in targets) {
-          p.cropL = l;
-          p.cropT = t;
-          p.cropR = r;
-          p.cropB = b;
-        }
-        _markEdited();
-      });
-      showActionFeedback(context, FeedbackKind.edit,
-          message: applyAll ? 'Cropped all pages' : 'Page cropped',
-          big: false);
-      _reloadAfterStructural(_current);
-    }
-  }
+  // Visual crop replaces the old slider dialog (see _cropOverlayWidgets).
+  void _cropPageDialog() => _startPageCrop();
 
   // ----- sticky notes + tagged bookmarks -----
 
@@ -2618,6 +2991,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (action == 'delete' && mounted) {
       setState(() {
         _notes.remove(note);
+        _clearSelection();
         _markEdited();
       });
       _persistAnnotations();
@@ -2708,10 +3082,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Widget _annotationBar() {
     final tools = <(_Tool, IconData, String)>[
+      (_Tool.none, Icons.touch_app_outlined, 'Select'),
       (_Tool.pen, Icons.edit, 'Pen'),
       (_Tool.highlighter, Icons.highlight, 'Highlighter'),
       (_Tool.underline, Icons.format_underline, 'Underline'),
-      (_Tool.strikethrough, Icons.format_strikethrough, 'Strikethrough'),
+      (_Tool.strikethrough, Icons.format_strikethrough, 'Strike'),
       (_Tool.highlight, Icons.border_color, 'Highlight box'),
       (_Tool.rect, Icons.crop_square, 'Rectangle'),
       (_Tool.circle, Icons.circle_outlined, 'Circle'),
@@ -2720,12 +3095,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
       (_Tool.sticky, Icons.sticky_note_2, 'Sticky note'),
       (_Tool.eraser, Icons.auto_fix_off, 'Eraser'),
     ];
+    final toolName = tools.firstWhere((t) => t.$1 == _tool).$3;
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(22),
         boxShadow: [
           BoxShadow(
               color: Colors.black.withValues(alpha: 0.12), blurRadius: 10)
@@ -2733,123 +3109,181 @@ class _ReaderScreenState extends State<ReaderScreen> {
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Header: current tool + quick actions
+          Row(children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF0E9FF),
+                borderRadius: BorderRadius.circular(99),
+              ),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                const Icon(Icons.draw, size: 15, color: kPrimary),
+                const SizedBox(width: 5),
+                Text(_tool == _Tool.none
+                    ? 'Select — likhe par tap karo'
+                    : toolName,
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w800, fontSize: 12.5)),
+              ]),
+            ),
+            const Spacer(),
+            IconButton(
+              tooltip: 'Undo last drawing',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.undo, size: 20),
+              onPressed: _strokes.where((e) => !e.locked).isEmpty
+                  ? null
+                  : () {
+                      setState(() {
+                        final idx = _strokes
+                            .lastIndexWhere((e) => !e.locked);
+                        if (idx >= 0) _strokes.removeAt(idx);
+                        _clearSelection();
+                        _markEdited();
+                      });
+                      _persistAnnotations();
+                    },
+            ),
+            IconButton(
+              tooltip: 'Clear drawings on this page (locked bachega)',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.layers_clear, size: 20),
+              onPressed: () {
+                setState(() {
+                  _strokes.removeWhere(
+                      (e) => e.page == _current && !e.locked);
+                  _clearSelection();
+                  _markEdited();
+                });
+                _persistAnnotations();
+                showActionFeedback(context, FeedbackKind.delete,
+                    message: 'Page drawings cleared', big: false);
+              },
+            ),
+            IconButton(
+              tooltip: 'Add page after this page',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.note_add_outlined, size: 20),
+              onPressed: () => _insertPageMenu(_current),
+            ),
+            IconButton(
+              tooltip: 'Done — back to reading',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.menu_book,
+                  size: 20, color: Color(0xFF00B4A2)),
+              onPressed: _exitToReading,
+            ),
+          ]),
+          const SizedBox(height: 6),
+          // Tools: icon + name tiles, sideways scroll
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (final (tool, icon, label) in tools)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: ChoiceChip(
-                      avatar: Icon(icon, size: 17),
-                      label: Text(label),
-                      selected: _tool == tool,
-                      onSelected: (_) => setState(() => _tool = tool),
-                    ),
+            child: Row(children: [
+              for (final (tool, icon, label) in tools)
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ChoiceChip(
+                    avatar: Icon(icon, size: 17),
+                    label: Text(label),
+                    selected: _tool == tool,
+                    onSelected: (_) => setState(() {
+                      _tool = tool;
+                      if (tool != _Tool.none) _clearSelection();
+                    }),
                   ),
-                IconButton(
-                  tooltip: 'Undo last drawing',
-                  icon: const Icon(Icons.undo),
-                  onPressed: _strokes.isEmpty
-                      ? null
-                      : () {
-                          setState(() {
-                            _strokes.removeLast();
-                            _markEdited();
-                          });
-                          _persistAnnotations();
-                        },
                 ),
-                IconButton(
-                  tooltip: 'Clear drawings on this page',
-                  icon: const Icon(Icons.layers_clear),
-                  onPressed: () {
-                    setState(() {
-                      _strokes.removeWhere((s) => s.page == _current);
-                      _markEdited();
-                    });
-                    _persistAnnotations();
-                    showActionFeedback(context, FeedbackKind.delete,
-                        message: 'Page drawings cleared', big: false);
-                  },
-                ),
-                IconButton(
-                  tooltip: 'Add page after this page',
-                  icon: const Icon(Icons.note_add_outlined),
-                  onPressed: () => _insertPageMenu(_current),
-                ),
-                IconButton(
-                  tooltip: 'Done — back to reading',
-                  icon: const Icon(Icons.menu_book,
-                      color: Color(0xFF00B4A2)),
-                  onPressed: _exitToReading,
-                ),
-              ],
-            ),
+            ]),
           ),
-          StatefulBuilder(
-            builder: (ctx, setLocal) => Row(
-            children: [
+          const SizedBox(height: 8),
+          // Colours: own scroll row so nothing gets squeezed
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(children: [
               for (final c in _palette)
                 GestureDetector(
-                  onTap: () => setLocal(() => _inkColor = c),
+                  onTap: () => setState(() => _inkColor = c),
                   child: Container(
-                    margin: const EdgeInsets.only(right: 8),
-                    width: 28,
-                    height: 28,
+                    margin: const EdgeInsets.only(right: 9),
+                    width: 30, height: 30,
                     decoration: BoxDecoration(
-                      color: c,
-                      shape: BoxShape.circle,
+                      color: c, shape: BoxShape.circle,
                       border: Border.all(
                         color: _inkColor == c
                             ? kInk
                             : Colors.black.withValues(alpha: 0.15),
-                        width: _inkColor == c ? 3 : 1,
+                        width: _inkColor == c ? 3.5 : 1,
                       ),
                     ),
+                    child: _inkColor == c
+                        ? const Icon(Icons.check,
+                            size: 15, color: Colors.white)
+                        : null,
                   ),
                 ),
-              const SizedBox(width: 2),
-              const Text('Thickness', style: TextStyle(fontSize: 12.5)),
-              Expanded(
-                child: Slider(
-                  value: _inkSize,
-                  min: 1,
-                  max: 20,
-                  divisions: 19,
-                  label: '${_inkSize.round()}',
-                  onChanged: (v) => setLocal(() => _inkSize = v),
-                ),
+            ]),
+          ),
+          const SizedBox(height: 4),
+          // Thickness: full-width row, - / slider / + / value / preview
+          Row(children: [
+            const Text('Thickness',
+                style: TextStyle(
+                    fontSize: 12.5, fontWeight: FontWeight.w700)),
+            IconButton(
+              tooltip: 'Patla',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.remove_circle_outline, size: 20),
+              onPressed: _inkSize <= 1
+                  ? null
+                  : () => setState(
+                      () => _inkSize = (_inkSize - 1).clamp(1, 20)),
+            ),
+            Expanded(
+              child: Slider(
+                value: _inkSize,
+                min: 1, max: 20, divisions: 19,
+                label: '${_inkSize.round()}',
+                onChanged: (v) => setState(() => _inkSize = v),
               ),
-              Text('${_inkSize.round()}',
+            ),
+            IconButton(
+              tooltip: 'Mota',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.add_circle_outline, size: 20),
+              onPressed: _inkSize >= 20
+                  ? null
+                  : () => setState(
+                      () => _inkSize = (_inkSize + 1).clamp(1, 20)),
+            ),
+            Container(
+              width: 30,
+              alignment: Alignment.center,
+              child: Text('${_inkSize.round()}',
                   style: const TextStyle(
                       fontSize: 13, fontWeight: FontWeight.w800)),
-              const SizedBox(width: 8),
-              // Live preview: sample stroke in current colour + thickness.
-              Container(
-                width: 44,
-                height: 26,
-                alignment: Alignment.center,
+            ),
+            Container(
+              width: 46, height: 28,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: const Color(0xFFF7F2FF),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Container(
+                width: 34,
+                height: _inkSize.clamp(1, 20),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF7F2FF),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Container(
-                  width: 34,
-                  height: _inkSize.clamp(1, 20),
-                  decoration: BoxDecoration(
-                    color: _tool == _Tool.highlighter ||
-                            _tool == _Tool.highlight
-                        ? _inkColor.withValues(alpha: 0.45)
-                        : _inkColor,
-                    borderRadius: BorderRadius.circular(99),
-                  ),
+                  color: _tool == _Tool.highlighter ||
+                          _tool == _Tool.highlight
+                      ? _inkColor.withValues(alpha: 0.45)
+                      : _inkColor,
+                  borderRadius: BorderRadius.circular(99),
                 ),
               ),
-            ],
             ),
-          ),
+          ]),
         ],
       ),
     );
@@ -4680,8 +5114,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
                           ],
                         ),
                       ),
-                    if (_selectedImage != null) _selectedImageBar(),
-                    if (_editMode || _tool != _Tool.none) _annotationBar(),
+                    if (_cropMode) _cropBar(),
+                    if (!_cropMode &&
+                        (_selectedStroke != null || _selectedNote != null))
+                      _selectedObjectBar(),
+                    if (!_cropMode && _selectedImage != null)
+                      _selectedImageBar(),
+                    if (!_cropMode && (_editMode || _tool != _Tool.none))
+                      _annotationBar(),
                     Container(
                       margin: const EdgeInsets.fromLTRB(12, 4, 12, 10),
                       padding: const EdgeInsets.symmetric(
@@ -4732,7 +5172,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                 _useEditLayout();
                                 setState(() {
                                   _tool = _Tool.pen;
-                                  _selectedImage = null;
+                                  _clearSelection();
                                 });
                               } else {
                                 _exitToReading();
@@ -5333,6 +5773,25 @@ class _ZoomablePageState extends State<_ZoomablePage>
       },
     );
   }
+}
+
+
+class _CropGridPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.55)
+      ..strokeWidth = 1;
+    for (final f in [1 / 3, 2 / 3]) {
+      canvas.drawLine(Offset(size.width * f, 0),
+          Offset(size.width * f, size.height), paint);
+      canvas.drawLine(Offset(0, size.height * f),
+          Offset(size.width, size.height * f), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
 class _StrokePainter extends CustomPainter {
