@@ -156,7 +156,8 @@ jobs:
                   '-dontwarn com.google.android.gms.**\n'
                   '-keep class com.google.android.gms.** { *; }\n'
                   '-keep class io.flutter.** { *; }\n'
-                  '-keep class com.shubhamkumawat.** { *; }\n')
+                  '-keep class com.shubhamkumawat.** { *; }\n'
+                  '-dontwarn com.google.android.play.core.**\n')
               t2+='\ndependencies {\n    implementation("com.google.mlkit:text-recognition-devanagari:16.0.1")\n}\n'
               kts.write_text(t2)
           for fp in ['android/app/build.gradle.kts','android/app/build.gradle']:
@@ -179,7 +180,7 @@ jobs:
       - name: Get packages
         run: flutter pub get
       - name: Build APK (unsigned, apni key se sign hoga)
-        run: flutter build apk --release --build-number=${{ github.run_number }} --obfuscate --split-debug-info=/tmp/symbols
+        run: flutter build apk --release --build-number=${{ github.run_number }} --obfuscate --split-debug-info=/tmp/symbols --strip
       - name: Verify Hindi font + launcher icons inside APK
         run: |
           unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -i NotoSansDevanagari
