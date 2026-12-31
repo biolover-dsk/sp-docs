@@ -3327,7 +3327,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final noteCtrl = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
           title: Text('Bookmark page ${_current + 1}'),
