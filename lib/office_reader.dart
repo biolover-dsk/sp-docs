@@ -20,6 +20,7 @@ import 'package:syncfusion_flutter_pdf/pdf.dart';
 
 import 'errors.dart';
 import 'resume.dart';
+import 'smart_tts.dart';
 import 'feedback.dart';
 import 'text_clean.dart';
 import 'theme.dart';

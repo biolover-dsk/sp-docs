@@ -629,7 +629,7 @@ class OcrTool extends StatefulWidget {
 class _OcrToolState extends State<OcrTool> {
   String text = '';
   bool busy = false;
-  bool? hindi; // null = auto Hindi + English
+  bool hindi = true;
 
   Future<void> _run(ImageSource source) async {
     try {
@@ -807,7 +807,7 @@ class _ReadAloudToolState extends State<ReadAloudTool> {
   String text = '';
   String name = '';
   bool playing = false;
-  bool hindi = true;
+  bool? hindi; // null = auto Hindi + English
   int _chunk = 0;
   List<String> _chunks = [];
 
