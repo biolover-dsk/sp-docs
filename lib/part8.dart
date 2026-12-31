@@ -176,7 +176,7 @@ class _SettingsPageState extends State<SettingsPage> {
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 22),
               child: Center(
-                child: Text('SP Docs · SHUBHAM KUMAWAT',
+                child: Text('SP Docs Pro · SHUBHAM KUMAWAT',
                     style: TextStyle(
                         color: kMuted,
                         letterSpacing: 2,
@@ -344,7 +344,7 @@ class _StorageSectionState extends State<StorageSection> {
 
   Future<void> _deleteAllSaved() async {
     if (!await _confirm('Delete all saved files?',
-        'All ${_files.length} saved files (${_fmt(_files.fold(0, (a, f) => a + f.size))}) inside SP Docs will be deleted. Files in Downloads/Gallery stay safe.')) {
+        'All ${_files.length} saved files (${_fmt(_files.fold(0, (a, f) => a + f.size))}) inside SP Docs Pro will be deleted. Files in Downloads/Gallery stay safe.')) {
       return;
     }
     for (final f in _files) {
@@ -485,7 +485,7 @@ class _LockGateState extends State<LockGate> {
     try {
       final auth = LocalAuthentication();
       final ok = await auth.authenticate(
-        localizedReason: 'Use fingerprint / PIN to open SP Docs',
+        localizedReason: 'Use fingerprint / PIN to open SP Docs Pro',
         options: const AuthenticationOptions(stickyAuth: true),
       );
       if (mounted) {

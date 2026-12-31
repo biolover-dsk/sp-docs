@@ -17,8 +17,8 @@ import 'theme.dart';
 import 'utils.dart' show safeName;
 
 /// Part 9: PDF to Image + Long image — seedha Gallery me JPG save.
-/// PDF to Image: Pictures/SP Docs/<PDF name>/page-1.jpg ...
-/// Long image:   Pictures/SP Docs/Long Images/<name>-long.jpg
+/// PDF to Image: Pictures/SP Docs Pro/<PDF name>/page-1.jpg ...
+/// Long image:   Pictures/SP Docs Pro/Long Images/<name>-long.jpg
 /// Bahut lambi PDF ho to long image hisso (parts) me bant jati hai (OOM se bachne ke liye).
 class ExportTool extends StatefulWidget {
   final bool long;
@@ -91,7 +91,7 @@ class _ExportToolState extends State<ExportTool> {
       try {
         final dirs = await getExternalStorageDirectories(type: StorageDirectory.pictures);
         if (dirs != null && dirs.isNotEmpty) {
-          final dir = Directory('${dirs.first.path}/SP Docs/$folder');
+          final dir = Directory('${dirs.first.path}/SP Docs Pro/$folder');
           await dir.create(recursive: true);
           final f = File('${dir.path}/$fileName');
           await f.writeAsBytes(jpg, flush: true);
@@ -111,7 +111,7 @@ class _ExportToolState extends State<ExportTool> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text('Open Gallery and look in the "SP Docs" folder.')));
+            content: Text('Open Gallery and look in the "SP Docs Pro" folder.')));
       }
     }
   }
@@ -172,7 +172,7 @@ class _ExportToolState extends State<ExportTool> {
     }
     if (i == 0) throw 'Could not create the page image. Try another PDF.';
     savedCount = i;
-    savedFolder = 'Pictures/SP Docs/$folder/';
+    savedFolder = 'Pictures/SP Docs Pro/$folder/';
   }
 
   Future<void> _runLong() async {
@@ -227,7 +227,7 @@ class _ExportToolState extends State<ExportTool> {
     await flush();
     if (part == 0) throw 'Could not create the long image. Try another PDF.';
     savedCount = part;
-    savedFolder = 'Pictures/SP Docs/Long Images/';
+    savedFolder = 'Pictures/SP Docs Pro/Long Images/';
     if (part > 1 && mounted) {
       setState(() => status = 'PDF was very long, so the long image was split into $part parts.');
     }
@@ -257,11 +257,11 @@ class _ExportToolState extends State<ExportTool> {
               ]),
               const SizedBox(height: 8),
               Text(
-                  'Each page JPG saves straight to Gallery: Pictures/SP Docs/<PDF name>/',
+                  'Each page JPG saves straight to Gallery: Pictures/SP Docs Pro/<PDF name>/',
                   style: const TextStyle(color: kMuted)),
             ] else
               Text(
-                  'All pages join into one long JPG in Gallery: Pictures/SP Docs/Long Images/. Very long PDFs split into parts so the phone does not freeze.',
+                  'All pages join into one long JPG in Gallery: Pictures/SP Docs Pro/Long Images/. Very long PDFs split into parts so the phone does not freeze.',
                   style: const TextStyle(color: kMuted)),
             if (busy) ...[
               const SizedBox(height: 20),

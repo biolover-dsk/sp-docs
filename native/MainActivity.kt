@@ -1,7 +1,7 @@
-// Native channels for SP Docs:
+// Native channels for SP Docs Pro:
 //  - pdf_tools_shubh/gallery : save JPG to Gallery (MediaStore) + open image
 //  - pdftools/share          : direct share to WhatsApp / Telegram
-//  - pdftools/openwith       : PDF opened with SP Docs (VIEW intent) -> bytes
+//  - pdftools/openwith       : PDF opened with SP Docs Pro (VIEW intent) -> bytes
 // NOTE: No package line in this file — the workflow splices the generated
 // MainActivity.kt package line above this content.
 import android.content.ActivityNotFoundException
@@ -100,7 +100,7 @@ class MainActivity : FlutterFragmentActivity() {
                     "saveImage" -> {
                         val bytes = call.argument<ByteArray>("bytes")
                         val name = call.argument<String>("name") ?: "image.jpg"
-                        val folder = call.argument<String>("folder") ?: "SP Docs"
+                        val folder = call.argument<String>("folder") ?: "SP Docs Pro"
                         if (bytes == null) {
                             result.error("SAVE_FAILED", "bytes missing", null)
                         } else ensureStoragePermission { granted ->
@@ -115,7 +115,7 @@ class MainActivity : FlutterFragmentActivity() {
                         }
                     }
                     "saveFile" -> {
-                        // PDF/JPG/etc -> Downloads/SP Docs (MediaStore).
+                        // PDF/JPG/etc -> Downloads/SP Docs Pro (MediaStore).
                         val bytes = call.argument<ByteArray>("bytes")
                         val name = call.argument<String>("name") ?: "document.pdf"
                         val mime = call.argument<String>("mime")
@@ -242,7 +242,7 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             }
 
-        // ---- Open with SP Docs (VIEW pdf intent) ----
+        // ---- Open with SP Docs Pro (VIEW pdf intent) ----
         openWithChannel = MethodChannel(messenger, "pdftools/openwith")
         openWithChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -387,7 +387,7 @@ class MainActivity : FlutterFragmentActivity() {
                     putExtra(Intent.EXTRA_TEXT, text)
                 }
                 // ClipData carries the URI grant to the target app.
-                val clip = ClipData.newUri(contentResolver, text ?: "SP Docs", uris[0])
+                val clip = ClipData.newUri(contentResolver, text ?: "SP Docs Pro", uris[0])
                 for (i in 1 until uris.size) {
                     clip.addItem(ClipData.Item(uris[i]))
                 }
@@ -403,13 +403,13 @@ class MainActivity : FlutterFragmentActivity() {
         return false
     }
 
-    /// Saves a JPG to Pictures/SP Docs/<folder>/ so it shows in Gallery.
+    /// Saves a JPG to Pictures/SP Docs Pro/<folder>/ so it shows in Gallery.
     /// Android 10+: MediaStore (no permission needed).
     /// Older Android: Pictures folder file + MediaScanner.
     /// Returns a content:// uri (or a file path on old Android).
     private fun saveImage(bytes: ByteArray, name: String, folder: String): String {
         val safeName = if (name.lowercase().endsWith(".jpg") || name.lowercase().endsWith(".jpeg")) name else "$name.jpg"
-        val relPath = "Pictures/SP Docs/$folder"
+        val relPath = "Pictures/SP Docs Pro/$folder"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, safeName)
@@ -429,7 +429,7 @@ class MainActivity : FlutterFragmentActivity() {
         } else {
             @Suppress("DEPRECATION")
             val base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
-            val dir = File(base, "SP Docs/$folder")
+            val dir = File(base, "SP Docs Pro/$folder")
             if (!dir.exists()) dir.mkdirs()
             val file = File(dir, safeName)
             FileOutputStream(file).use { it.write(bytes) }
@@ -438,7 +438,7 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
-    /// Saves any file to Downloads/SP Docs so it is visible in the
+    /// Saves any file to Downloads/SP Docs Pro so it is visible in the
     /// phone's Downloads / Files app. Android 10+: MediaStore.Downloads
     /// (no permission). Older: public Downloads folder (permission
     /// already granted by ensureStoragePermission).
@@ -449,18 +449,18 @@ class MainActivity : FlutterFragmentActivity() {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, name)
                 put(MediaStore.Downloads.MIME_TYPE, mime)
-                put(MediaStore.Downloads.RELATIVE_PATH, "Download/SP Docs")
+                put(MediaStore.Downloads.RELATIVE_PATH, "Download/SP Docs Pro")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val collection = MediaStore.Downloads.getContentUri(
                 MediaStore.VOLUME_EXTERNAL_PRIMARY)
             val uri = contentResolver.insert(collection, values)
                 ?: throw IllegalStateException(
-                    "Could not create file in Downloads/SP Docs")
+                    "Could not create file in Downloads/SP Docs Pro")
             try {
                 contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
                     ?: throw IllegalStateException(
-                        "Could not write to Downloads/SP Docs")
+                        "Could not write to Downloads/SP Docs Pro")
             } catch (e: Exception) {
                 try { contentResolver.delete(uri, null, null) } catch (_: Exception) {}
                 throw e
@@ -473,10 +473,10 @@ class MainActivity : FlutterFragmentActivity() {
             @Suppress("DEPRECATION")
             val base = Environment.getExternalStoragePublicDirectory(
                 Environment.DIRECTORY_DOWNLOADS)
-            val dir = File(base, "SP Docs")
+            val dir = File(base, "SP Docs Pro")
             if (!dir.exists() && !dir.mkdirs()) {
                 throw IllegalStateException(
-                    "Could not create Downloads/SP Docs folder")
+                    "Could not create Downloads/SP Docs Pro folder")
             }
             var file = File(dir, name)
             var n = 1

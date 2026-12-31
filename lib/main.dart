@@ -20,7 +20,7 @@ Future<void> main() async {
   runZonedGuarded(
     () => runApp(const PdfToolsApp()),
     (error, stack) {
-      debugPrint('SP Docs error: $error');
+      debugPrint('SP Docs Pro error: $error');
     },
   );
 }
@@ -32,7 +32,7 @@ class PdfToolsApp extends StatelessWidget {
     return ValueListenableBuilder<bool>(
       valueListenable: AppSettings.darkMode,
       builder: (_, dark, __) => MaterialApp(
-      title: 'SP Docs',
+      title: 'SP Docs Pro',
       debugShowCheckedModeBanner: false,
       theme: appTheme,
       darkTheme: appDarkTheme,

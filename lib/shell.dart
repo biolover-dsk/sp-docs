@@ -31,7 +31,7 @@ void _celebrateShell(
 }
 
 /// Main app shell: two bottom-navigation tabs (Reader first, then Tools),
-/// a top AppBar titled "SP Docs", and an end drawer with Account,
+/// a top AppBar titled "SP Docs Pro", and an end drawer with Account,
 /// Private Folder, Settings, and Support.
 ///
 /// The Tools tab body is injected by the caller so this shell does not
@@ -135,7 +135,7 @@ class _MainShellState extends State<MainShell> {
     }
   }
 
-  /// PDFs opened with SP Docs from other apps (Android VIEW intent).
+  /// PDFs opened with SP Docs Pro from other apps (Android VIEW intent).
   /// Native side (pdftools/openwith) sends {name, bytes}: once via
   /// getInitialPdf on cold start, then via onPdfOpened while running.
   Future<void> _initOpenWith() async {
@@ -314,6 +314,53 @@ class _MainShellState extends State<MainShell> {
     _celebrateShell(context, kind: FeedbackKind.save, message: 'Nickname saved');
   }
 
+  /// One pencil (top corner of the account box) opens all account
+  /// editing inside: photo edit/delete + name edit.
+  Future<void> _accountEditSheet() async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('Edit account',
+                  style: TextStyle(
+                      fontSize: 18, fontWeight: FontWeight.w800, color: kInk)),
+              const SizedBox(height: 10),
+              ListTile(
+                leading: const Icon(Icons.photo_library, color: kPrimary),
+                title: const Text('Edit photo'),
+                onTap: () => Navigator.pop(ctx, 'photo'),
+              ),
+              if (_photoPath != null)
+                ListTile(
+                  leading: const Icon(Icons.delete_outline,
+                      color: Color(0xFFE63946)),
+                  title: const Text('Delete photo'),
+                  onTap: () => Navigator.pop(ctx, 'delete'),
+                ),
+              ListTile(
+                leading: const Icon(Icons.edit, color: kPrimary),
+                title: const Text('Edit name'),
+                subtitle: Text(_nickname),
+                onTap: () => Navigator.pop(ctx, 'name'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (choice == 'photo') await _pickPhoto();
+    if (choice == 'delete') await _removePhoto();
+    if (choice == 'name') await _editNickname();
+  }
+
   Future<void> _openPage(Widget page, FeedbackKind kind, String label) async {
     Navigator.of(context).pop(); // Close the end drawer.
     _celebrateShell(context, kind: kind, message: label);
@@ -397,10 +444,10 @@ class _MainShellState extends State<MainShell> {
           child: ListView(
             padding: EdgeInsets.zero,
             children: [
-              // Account header: round gallery photo + nickname.
+              // Account: ONE box, photo + name together. A single
+              // small pencil in the top corner opens editing inside.
               Container(
                 margin: const EdgeInsets.all(14),
-                padding: const EdgeInsets.all(18),
                 decoration: BoxDecoration(
                   gradient: const LinearGradient(
                     begin: Alignment.topLeft,
@@ -409,61 +456,15 @@ class _MainShellState extends State<MainShell> {
                   ),
                   borderRadius: BorderRadius.circular(24),
                 ),
-                child: Column(
+                child: Stack(
                   children: [
-                    Stack(
-                      children: [
-                        _avatar(radius: 40),
-                        Positioned(
-                          right: 0,
-                          top: 0,
-                          child: PopupMenuButton<String>(
-                            tooltip: 'Photo edit / delete',
-                            onSelected: (v) {
-                              if (v == 'edit') _pickPhoto();
-                              if (v == 'delete') _removePhoto();
-                            },
-                            itemBuilder: (_) => [
-                              const PopupMenuItem(
-                                value: 'edit',
-                                child: ListTile(
-                                  leading: Icon(Icons.photo_library),
-                                  title: Text('Edit photo'),
-                                ),
-                              ),
-                              if (_photoPath != null)
-                                const PopupMenuItem(
-                                  value: 'delete',
-                                  child: ListTile(
-                                    leading: Icon(Icons.delete_outline,
-                                        color: Color(0xFFE63946)),
-                                    title: Text('Delete photo'),
-                                  ),
-                                ),
-                            ],
-                            child: Container(
-                              padding: const EdgeInsets.all(6),
-                              decoration: const BoxDecoration(
-                                color: kPrimary,
-                                shape: BoxShape.circle,
-                              ),
-                              child: const Icon(
-                                Icons.edit,
-                                size: 16,
-                                color: Colors.white,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Flexible(
-                          child: Text(
+                    Padding(
+                      padding: const EdgeInsets.all(18),
+                      child: Column(
+                        children: [
+                          _avatar(radius: 40),
+                          const SizedBox(height: 10),
+                          Text(
                             _nickname,
                             textAlign: TextAlign.center,
                             style: const TextStyle(
@@ -472,20 +473,24 @@ class _MainShellState extends State<MainShell> {
                               color: kInk,
                             ),
                           ),
-                        ),
-                        IconButton(
-                          tooltip: 'Edit name',
-                          visualDensity: VisualDensity.compact,
-                          icon: const Icon(Icons.edit,
-                              size: 16, color: kPrimary),
-                          onPressed: _editNickname,
-                        ),
-                      ],
+                          const SizedBox(height: 2),
+                          const Text(
+                            'SP Docs Pro account',
+                            style: TextStyle(color: kMuted),
+                          ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: 2),
-                    const Text(
-                      'SP Docs account',
-                      style: TextStyle(color: kMuted),
+                    Positioned(
+                      right: 6,
+                      top: 6,
+                      child: IconButton(
+                        tooltip: 'Edit account',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.edit,
+                            size: 18, color: kPrimary),
+                        onPressed: _accountEditSheet,
+                      ),
                     ),
                   ],
                 ),
@@ -525,7 +530,7 @@ class _MainShellState extends State<MainShell> {
                 padding: EdgeInsets.symmetric(vertical: 24),
                 child: Center(
                   child: Text(
-                    'SP Docs · SHUBHAM KUMAWAT',
+                    'SP Docs Pro · SHUBHAM KUMAWAT',
                     style: TextStyle(
                       color: kMuted,
                       letterSpacing: 2,
@@ -561,7 +566,7 @@ class _MainShellState extends State<MainShell> {
             },
           ),
         ),
-        title: const Text('SP Docs'),
+        title: const Text('SP Docs Pro'),
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 12),

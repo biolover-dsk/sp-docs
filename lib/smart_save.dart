@@ -575,7 +575,7 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
     final base = (dirs != null && dirs.isNotEmpty)
         ? dirs.first.path
         : (await getApplicationDocumentsDirectory()).path;
-    final dir = Directory('$base/SP Docs/$folder');
+    final dir = Directory('$base/SP Docs Pro/$folder');
     await dir.create(recursive: true);
     await File('${dir.path}/$name').writeAsBytes(bytes, flush: true);
   }
@@ -655,7 +655,7 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
             // Original came from another app (content:// / read-only):
             // keep the edit safe in Downloads instead of failing.
             await saveFileToDownloads(files.first);
-            return 'Original was read-only, saved to Downloads/SP Docs';
+            return 'Original was read-only, saved to Downloads/SP Docs Pro';
           }
         }
         final dir = Directory('${docs.path}/library');
@@ -669,7 +669,7 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
   }
 
   Future<String?> _saveToPhone(List<File> files) async {
-    // Primary: Downloads/SP Docs via MediaStore (permission popup on
+    // Primary: Downloads/SP Docs Pro via MediaStore (permission popup on
     // Android 9 and below, none needed on Android 10+).
     try {
       await requestStoragePermission();
@@ -681,8 +681,8 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
             'Saved $done of ${files.length} to Downloads');
       }
       return files.length == 1
-          ? 'Saved to Downloads/SP Docs'
-          : 'Saved ${files.length} files to Downloads/SP Docs';
+          ? 'Saved to Downloads/SP Docs Pro'
+          : 'Saved ${files.length} files to Downloads/SP Docs Pro';
     } on MissingPluginException {
       // fall through to SAF picker below
     } on PlatformException catch (e) {
@@ -1139,7 +1139,7 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
               ),
               const SizedBox(height: 6),
               const Text(
-                'Gallery saves JPG images to Pictures/SP Docs. Drive / More opens the system share sheet.',
+                'Gallery saves JPG images to Pictures/SP Docs Pro. Drive / More opens the system share sheet.',
                 style: TextStyle(color: kMuted, fontSize: 12),
               ),
             ],

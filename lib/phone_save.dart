@@ -9,7 +9,7 @@ import 'package:flutter/services.dart';
 /// SAF save picker returns a content:// URI, and the code treated it as
 /// a plain file path (XFile.saveTo / Directory copy), which always
 /// fails on Android. Now:
-///  1. Primary: native MediaStore save to Downloads/SP Docs
+///  1. Primary: native MediaStore save to Downloads/SP Docs Pro
 ///     (Android 10+ needs no permission; Android 9- shows the direct
 ///     Allow popup first).
 ///  2. Fallback: SAF folder/file picker, written through the native
@@ -45,7 +45,7 @@ Future<bool> requestStoragePermission() async {
   }
 }
 
-/// Saves [bytes] as Downloads/SP Docs/[name]. Returns the saved
+/// Saves [bytes] as Downloads/SP Docs Pro/[name]. Returns the saved
 /// location (content URI or path). Throws with the actual cause.
 Future<String> saveBytesToDownloads(String name, Uint8List bytes) async {
   final uri = await _channel.invokeMethod<String>('saveFile', {

@@ -1,4 +1,4 @@
-// Universal document reader for SP Docs: PPT/PPTX, DOC/DOCX, XLS/XLSX,
+// Universal document reader for SP Docs Pro: PPT/PPTX, DOC/DOCX, XLS/XLSX,
 // TXT/CSV/MD, ODT/ODS/ODP and images, rendered as swipeable pages/slides.
 // Office Open XML files are ZIP+XML, parsed with archive (already in
 // pubspec) — no new package. Legacy binary .ppt/.doc/.xls get a best-effort

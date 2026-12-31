@@ -1,4 +1,4 @@
-// Claude Part 1: smooth PDF viewer for SP Docs.
+// Claude Part 1: smooth PDF viewer for SP Docs Pro.
 //
 // Why pdfrx/PDFium instead of the old printing-raster ListView:
 // PDFium renders pages natively (tiled, cached, cancellable), so

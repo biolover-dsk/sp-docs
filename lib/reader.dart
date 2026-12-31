@@ -1,4 +1,4 @@
-// Advanced PDF Reader for SP Docs.
+// Advanced PDF Reader for SP Docs Pro.
 //
 // English UI, pastel theme. Uses only packages already in pubspec.yaml:
 // syncfusion_flutter_pdf, printing, image_picker, image, flutter_tts,
@@ -326,7 +326,7 @@ class _ReaderDashboardState extends State<ReaderDashboard> {
                     padding: EdgeInsets.all(22),
                     child: Text(
                       'No files yet.\nTap "Open" to pick a PDF, PPT, Word, Excel, text or image file. '
-                      'Files you save in SP Docs will appear here as Recent.',
+                      'Files you save in SP Docs Pro will appear here as Recent.',
                       textAlign: TextAlign.center,
                       style: TextStyle(height: 1.45, color: kMuted),
                     ),
