@@ -506,6 +506,21 @@ class _SearchHit {
   const _SearchHit(this.page, this.count, this.snippet);
 }
 
+/// Whole-PDF undo snapshot: document bytes + pages + every edit layer.
+/// Byte arrays (PDF/photo) are shared references, never copied.
+class _Snapshot {
+  final Uint8List? bytes;
+  final List<_PageRef> pages;
+  final List<_Stroke> strokes;
+  final List<_Note> notes;
+  final List<_Bookmark> bookmarks;
+  final List<_OverlayImage> images;
+  final int current;
+  final bool edited;
+  const _Snapshot(this.bytes, this.pages, this.strokes, this.notes,
+      this.bookmarks, this.images, this.current, this.edited);
+}
+
 // ---------------------------------------------------------------------------
 // Reader screen
 // ---------------------------------------------------------------------------
@@ -610,6 +625,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Rect _cropRect = const Rect.fromLTRB(0, 0, 1, 1); // fractions
   bool _cropAll = false;
   Offset? _tapDownPos;
+  // Whole-PDF undo/redo (pen, photo, crop, rotate, add page, notes...).
+  final List<_Snapshot> _undoStack = [];
+  final List<_Snapshot> _redoStack = [];
+  _Snapshot? _lastSnap;
+  DateTime _lastSnapAt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _restoring = false;
+  bool _keepUndoOnLoad = false;
   DateTime? _tapDownAt;
   bool _keepAspect = true; // photo resize keeps its shape
   double _imgStartW = 0, _imgStartH = 0, _imgStartX = 0, _imgStartY = 0;
@@ -845,6 +867,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _readToc();
     ResumeStore.remember(name, working, page: widget.initialPage ?? 0);
     await _restoreState();
+    if (_keepUndoOnLoad) {
+      _keepUndoOnLoad = false;
+    } else {
+      _undoStack.clear();
+      _redoStack.clear();
+    }
+    _lastSnap = _captureSnap();
+    _lastSnapAt = DateTime.now();
     if (mounted) {
       showActionFeedback(context, FeedbackKind.open,
           message: '${_pages.length} pages', big: false);
@@ -968,7 +998,110 @@ class _ReaderScreenState extends State<ReaderScreen> {
     });
   }
 
+  _Snapshot _captureSnap() => _Snapshot(
+        _bytes,
+        _pages.map((r) => _PageRef(orig: r.orig, photo: r.photo, size: r.size)
+          ..rotation = r.rotation
+          ..cropL = r.cropL ..cropT = r.cropT
+          ..cropR = r.cropR ..cropB = r.cropB).toList(),
+        _strokes.map((e) => _Stroke(e.page, e.tool, e.color, e.width,
+            List.of(e.pts))..locked = e.locked).toList(),
+        _notes.map((n) => _Note(n.page, n.x, n.y, n.text)
+          ..locked = n.locked).toList(),
+        _bookmarks.map((b) => _Bookmark(b.page, b.tag, b.note)).toList(),
+        _images.map((im) => _OverlayImage(im.page, im.bytes)
+          ..x = im.x ..y = im.y ..w = im.w ..h = im.h
+          ..rotation = im.rotation ..locked = im.locked
+          ..cropL = im.cropL ..cropT = im.cropT
+          ..cropR = im.cropR ..cropB = im.cropB).toList(),
+        _current,
+        _edited,
+      );
+
+  /// Call BEFORE a discrete edit (crop/rotate/add page/photo/stroke):
+  /// current state becomes one undo step.
+  void _forceUndoPoint() {
+    if (_restoring || _bytes == null) return;
+    _undoStack.add(_captureSnap());
+    if (_undoStack.length > 40) _undoStack.removeAt(0);
+    _redoStack.clear();
+    _lastSnap = _captureSnap();
+    _lastSnapAt = DateTime.now();
+  }
+
+  void _restoreSnap(_Snapshot snap) {
+    _restoring = true;
+    try {
+      PdfDocument? doc;
+      if (snap.bytes != null) {
+        try { doc = PdfDocument(inputBytes: snap.bytes!); } catch (_) {}
+      }
+      _thumbs?.dispose();
+      _thumbs = snap.bytes == null
+          ? null
+          : PdfThumbnailService(snap.bytes!,
+              sourceName: 'memory:thumbs-$_name-${snap.bytes!.length}');
+      setState(() {
+        if (doc != null) { _doc?.dispose(); _doc = doc; }
+        _bytes = snap.bytes;
+        _pages = snap.pages;
+        _strokes..clear()..addAll(snap.strokes);
+        _notes..clear()..addAll(snap.notes);
+        _bookmarks..clear()..addAll(snap.bookmarks);
+        _images..clear()..addAll(snap.images);
+        _current = snap.current.clamp(0, math.max(0, _pages.length - 1));
+        _edited = true;
+        _clearSelection();
+        _cropMode = false;
+        _cropImage = null;
+        _tool = _Tool.none;
+        _rasterCache.clear();
+        _textCache.clear();
+        _loading = false;
+      });
+      _readToc();
+      _lastSnap = _captureSnap();
+      _lastSnapAt = DateTime.now();
+      _persistAnnotations();
+      _persistPosition();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _smoothKey.currentState?.goToPage(_current);
+      });
+    } finally {
+      _restoring = false;
+    }
+  }
+
+  void _undo() {
+    if (_undoStack.isEmpty || _structuralBusy) return;
+    _redoStack.add(_captureSnap());
+    _restoreSnap(_undoStack.removeLast());
+    showActionFeedback(context, FeedbackKind.edit,
+        message: 'Undo', big: false);
+  }
+
+  void _redo() {
+    if (_redoStack.isEmpty || _structuralBusy) return;
+    _undoStack.add(_captureSnap());
+    _restoreSnap(_redoStack.removeLast());
+    showActionFeedback(context, FeedbackKind.edit,
+        message: 'Redo', big: false);
+  }
+
   void _markEdited() {
+    if (!_restoring && _bytes != null) {
+      // Continuous edits (dragging) coalesce into one undo step:
+      // push the pre-edit snapshot at most once per 700ms burst.
+      final now = DateTime.now();
+      if (_lastSnap != null &&
+          now.difference(_lastSnapAt).inMilliseconds > 700) {
+        _undoStack.add(_lastSnap!);
+        if (_undoStack.length > 40) _undoStack.removeAt(0);
+        _redoStack.clear();
+      }
+      _lastSnap = _captureSnap();
+      _lastSnapAt = now;
+    }
     if (!_edited && mounted) setState(() => _edited = true);
   }
 
@@ -1822,7 +1955,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                     _clearSelection();
                     _markEdited();
                     _persistAnnotations();
-                  }),
+                  }); },
         ),
         IconButton(
           tooltip: 'Done',
@@ -1867,6 +2000,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final r = _cropRect;
     final im = _cropImage;
     if (im != null) {
+      _forceUndoPoint();
       // Shrink the photo box to the kept region: crops instantly.
       setState(() {
         final ow = 1 - im.cropL - im.cropR;
@@ -1889,6 +2023,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       return;
     }
     final all = _cropAll;
+    _forceUndoPoint();
     setState(() {
       final targets = all ? _pages : [_pages[_current]];
       for (final p in targets) {
@@ -1954,17 +2089,22 @@ class _ReaderScreenState extends State<ReaderScreen> {
     Widget dot(double fx, double fy,
             {bool l = false, bool t = false, bool rr = false, bool b = false}) =>
         Positioned(
-          left: fx * w - 15, top: fy * h - 15,
+          left: fx * w - 24, top: fy * h - 24,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onPanUpdate: (d) => dragEdge(d.delta, l: l, t: t, rr: rr, b: b),
             child: Container(
-              width: 30, height: 30,
-              decoration: BoxDecoration(
-                color: Colors.white, shape: BoxShape.circle,
-                border: Border.all(color: kPrimary, width: 3),
-                boxShadow: const [
-                  BoxShadow(color: Colors.black26, blurRadius: 5)],
+              width: 48, height: 48, // 48dp touch target
+              alignment: Alignment.center,
+              color: Colors.transparent,
+              child: Container(
+                width: 16, height: 16, // 16dp visible dot
+                decoration: BoxDecoration(
+                  color: Colors.white, shape: BoxShape.circle,
+                  border: Border.all(color: kPrimary, width: 3),
+                  boxShadow: const [
+                    BoxShadow(color: Colors.black26, blurRadius: 5)],
+                ),
               ),
             ),
           ),
@@ -2054,6 +2194,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // ----- drawing gestures -----
 
   void _panStart(int page, Offset pos, double w, double h) {
+    _forceUndoPoint();
     final p = Offset(
         (pos.dx / w).clamp(0.0, 1.0), (pos.dy / h).clamp(0.0, 1.0));
     if (_tool == _Tool.eraser) {
@@ -2636,6 +2777,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         final prefs = await SharedPreferences.getInstance();
         await prefs.remove('reader_ann_$_fileKey');
       } catch (_) {}
+      _keepUndoOnLoad = true;
       await _load(bytes, _name);
       if (!mounted) return;
       setState(() {
@@ -2754,6 +2896,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       ),
     );
     if (choice == null || !mounted) return;
+    _forceUndoPoint();
     final neighbour = _pages[afterPage.clamp(0, _pageCount - 1)];
     if (choice == 'blank') {
       setState(() {
@@ -2793,6 +2936,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         await ImagePicker().pickImage(source: ImageSource.gallery);
     if (picked == null || !mounted) return;
     final bytes = await picked.readAsBytes();
+    _forceUndoPoint();
     final im = _OverlayImage(_current, bytes);
     // Match the photo's own aspect ratio as closely as normalised
     // coordinates allow.
@@ -2888,6 +3032,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
             tooltip: 'Delete photo',
             icon: const Icon(Icons.delete, color: Color(0xFFE63946)),
             onPressed: im.locked ? null : () {
+              _forceUndoPoint();
               setState(() {
                 _images.remove(im);
                 _selectedImage = null;
@@ -2912,6 +3057,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   void _rotateCurrentPage() {
     if (_pageCount == 0) return;
     _useEditLayout();
+    _forceUndoPoint();
     setState(() {
       final ref = _pages[_current];
       ref.rotation = (ref.rotation + 90) % 360;
@@ -2959,6 +3105,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       ),
     );
     if (text == null || text.isEmpty || !mounted) return;
+    _forceUndoPoint();
     setState(() {
       _notes.add(_Note(page, x, y, text));
       _markEdited();
@@ -3131,27 +3278,23 @@ class _ReaderScreenState extends State<ReaderScreen> {
             ),
             const Spacer(),
             IconButton(
-              tooltip: 'Undo last drawing',
+              tooltip: 'Undo (sab edits)',
               visualDensity: VisualDensity.compact,
               icon: const Icon(Icons.undo, size: 20),
-              onPressed: _strokes.where((e) => !e.locked).isEmpty
-                  ? null
-                  : () {
-                      setState(() {
-                        final idx = _strokes
-                            .lastIndexWhere((e) => !e.locked);
-                        if (idx >= 0) _strokes.removeAt(idx);
-                        _clearSelection();
-                        _markEdited();
-                      });
-                      _persistAnnotations();
-                    },
+              onPressed: _undoStack.isEmpty ? null : _undo,
+            ),
+            IconButton(
+              tooltip: 'Redo',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.redo, size: 20),
+              onPressed: _redoStack.isEmpty ? null : _redo,
             ),
             IconButton(
               tooltip: 'Clear drawings on this page (locked bachega)',
               visualDensity: VisualDensity.compact,
               icon: const Icon(Icons.layers_clear, size: 20),
               onPressed: () {
+                _forceUndoPoint();
                 setState(() {
                   _strokes.removeWhere(
                       (e) => e.page == _current && !e.locked);
@@ -4942,6 +5085,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   icon: const Icon(Icons.menu_book),
                   onPressed: _exitToReading,
                 ),
+              IconButton(
+                tooltip: 'Undo',
+                icon: const Icon(Icons.undo),
+                onPressed: _undoStack.isEmpty ? null : _undo,
+              ),
+              IconButton(
+                tooltip: 'Redo',
+                icon: const Icon(Icons.redo),
+                onPressed: _redoStack.isEmpty ? null : _redo,
+              ),
               IconButton(
                 tooltip: 'Add photo on this page',
                 icon: const Icon(Icons.add_photo_alternate_outlined),
