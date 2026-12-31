@@ -97,6 +97,7 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
 
   String? _filePath;
   Object? _error;
+  int _prepareGen = 0; // stale async prepares must not win
   final Map<int, int> _appliedTurns = {}; // page -> extra turns in doc
 
   /// Apply widget.pageTurns to the open document. Only pages whose
@@ -178,18 +179,27 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
   /// PdfViewer.file needs a real file; write the working bytes once to
   /// the temp dir (reused when name+size already match).
   Future<void> _prepareFile() async {
+    final gen = ++_prepareGen;
+    final bytes = widget.bytes;
     try {
       final dir = await getTemporaryDirectory();
       final safe = widget.name.replaceAll(RegExp(r'[^\w\-]'), '_');
-      final file = File(
-          '${dir.path}/spdocs_smooth_${safe}_${widget.bytes.length}.pdf');
-      if (!await file.exists() ||
-          await file.length() != widget.bytes.length) {
-        await file.writeAsBytes(widget.bytes, flush: true);
+      // Sampled checksum: name+length alone could reuse a stale file
+      // after a structural edit with the same byte length.
+      var hash = bytes.length;
+      for (var i = 0; i < bytes.length; i += 4096) {
+        hash = (hash * 31 + bytes[i]) & 0x7fffffff;
       }
-      if (mounted) setState(() => _filePath = file.path);
+      final file = File(
+          '${dir.path}/spdocs_smooth_${safe}_${bytes.length}_$hash.pdf');
+      if (!await file.exists() || await file.length() != bytes.length) {
+        await file.writeAsBytes(bytes, flush: true);
+      }
+      if (mounted && gen == _prepareGen) {
+        setState(() => _filePath = file.path);
+      }
     } catch (e) {
-      if (mounted) setState(() => _error = e);
+      if (mounted && gen == _prepareGen) setState(() => _error = e);
     }
   }
 
@@ -263,6 +273,7 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
             colorFilter: smoothColorFilter(widget.colorMode),
             child: PdfViewer.file(
             path,
+            key: ValueKey(path),
             controller: _controller,
             params: PdfViewerParams(
               margin: 8,

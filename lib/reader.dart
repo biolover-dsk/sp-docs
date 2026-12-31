@@ -2770,7 +2770,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final savedBookmarks = List<_Bookmark>.of(_bookmarks);
     setState(() => _loading = true);
     try {
-      final bytes = await _buildEditedBytes(); // compute() isolate
+      final bytes = await _buildEditedBytes()
+          .timeout(const Duration(seconds: 120)); // compute() isolate
       try {
         final prefs = await SharedPreferences.getInstance();
         await prefs.remove('reader_ann_$_fileKey');
@@ -2804,6 +2805,75 @@ class _ReaderScreenState extends State<ReaderScreen> {
       }
     } finally {
       _structuralBusy = false;
+      // Spinner must never stick, even on timeout/error.
+      if (mounted && _loading) setState(() => _loading = false);
+    }
+  }
+
+  /// Fast blank/photo page insert. The old path burned the WHOLE
+  /// document (every page template + watermark) in an isolate and
+  /// reloaded it behind a full-screen spinner: on a 90-108 page scan
+  /// that looked like infinite loading. This inserts ONE page into
+  /// the existing bytes (Syncfusion pages.insert) in an isolate,
+  /// keeps overlays/notes/bookmarks untouched, and never shows the
+  /// full-screen spinner. State changes only after success, so a
+  /// failure/timeout leaves the document exactly as it was.
+  Future<void> _insertPageFast(int afterPage, {Uint8List? photo}) async {
+    if (_structuralBusy || _bytes == null || _pageCount == 0) return;
+    _structuralBusy = true;
+    final insertAt = (afterPage + 1).clamp(0, _pageCount);
+    final neighbour = _pages[afterPage.clamp(0, _pageCount - 1)];
+    _forceUndoPoint();
+    try {
+      final bytes = await compute(_insertPageJob, <String, dynamic>{
+        'src': _bytes,
+        'index': insertAt,
+        'w': neighbour.size.width,
+        'h': neighbour.size.height,
+        'photo': photo,
+      }).timeout(const Duration(seconds: 60));
+      if (!mounted) return;
+      PdfDocument? doc;
+      try {
+        doc = PdfDocument(inputBytes: bytes);
+      } catch (_) {}
+      _thumbs?.dispose();
+      _thumbs = PdfThumbnailService(bytes,
+          sourceName: 'memory:thumbs-$_name-${bytes.length}');
+      setState(() {
+        // Existing refs now point one page later in the new bytes.
+        for (final r in _pages) {
+          if (r.orig != null && r.orig! >= insertAt) r.orig = r.orig! + 1;
+        }
+        _shiftAnnotations(insertAt, 1);
+        _pages.insert(
+            insertAt, _PageRef(orig: insertAt, size: neighbour.size));
+        _bytes = bytes;
+        if (doc != null) {
+          _doc?.dispose();
+          _doc = doc;
+        }
+        _current = insertAt;
+        _edited = true;
+        _loading = false;
+        _rasterCache.clear();
+      });
+      _lastSnap = _captureSnap();
+      _lastSnapAt = DateTime.now();
+      _readToc();
+      _persistAnnotations();
+      _persistPosition();
+      ResumeStore.remember(_name, bytes, page: insertAt);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _smoothKey.currentState?.goToPage(insertAt);
+      });
+      showActionFeedback(context, FeedbackKind.add,
+          message: photo == null ? 'Blank page added' : 'Photo page added');
+    } catch (e) {
+      if (mounted) await showError(context, e);
+    } finally {
+      _structuralBusy = false;
+      if (mounted && _loading) setState(() => _loading = false);
     }
   }
 
@@ -2894,35 +2964,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
       ),
     );
     if (choice == null || !mounted) return;
-    _forceUndoPoint();
-    final neighbour = _pages[afterPage.clamp(0, _pageCount - 1)];
     if (choice == 'blank') {
-      setState(() {
-        _shiftAnnotations(afterPage + 1, 1);
-        _pages.insert(afterPage + 1, _PageRef(size: neighbour.size));
-        _markEdited();
-      });
-      _persistAnnotations();
-      showActionFeedback(context, FeedbackKind.add,
-          message: 'Blank page added');
-      await _reloadAfterStructural(afterPage + 1);
+      await _insertPageFast(afterPage);
     } else {
       final picked =
           await ImagePicker().pickImage(source: ImageSource.gallery);
       if (picked == null || !mounted) return;
       final bytes = await picked.readAsBytes();
-      setState(() {
-        _shiftAnnotations(afterPage + 1, 1);
-        _pages.insert(
-            afterPage + 1, _PageRef(photo: bytes, size: neighbour.size));
-        _markEdited();
-      });
-      _persistAnnotations();
-      if (mounted) {
-        showActionFeedback(context, FeedbackKind.image,
-            message: 'Photo page added');
-      }
-      await _reloadAfterStructural(afterPage + 1);
+      await _insertPageFast(afterPage, photo: bytes);
     }
   }
 
@@ -5416,6 +5465,46 @@ class _ReaderScreenState extends State<ReaderScreen> {
 // Background job (compute isolate): burn edits into a new PDF.
 // Top-level + plain maps only, so it can run off the UI thread.
 // ---------------------------------------------------------------------------
+
+
+/// Background job: insert ONE blank/photo page into the existing PDF.
+/// No whole-document rebuild, so this stays fast on big scans.
+Future<Uint8List> _insertPageJob(Map<String, dynamic> job) async {
+  final src = job['src'] as Uint8List;
+  final index = (job['index'] as num).toInt();
+  final w = (job['w'] as num).toDouble();
+  final h = (job['h'] as num).toDouble();
+  final photo = job['photo'] as Uint8List?;
+  final doc = PdfDocument(inputBytes: src);
+  try {
+    doc.pageSettings.size = Size(w, h);
+    doc.pageSettings.margins.all = 0;
+    doc.pages.insert(index.clamp(0, doc.pages.count));
+    if (photo != null) {
+      final page = doc.pages[index.clamp(0, doc.pages.count - 1)];
+      final cs = page.size;
+      var bytes = photo;
+      var pw = cs.width, ph = cs.height;
+      final decoded = img.decodeImage(photo);
+      if (decoded != null && decoded.width > 0 && decoded.height > 0) {
+        final scale =
+            math.min(cs.width / decoded.width, cs.height / decoded.height);
+        pw = decoded.width * scale;
+        ph = decoded.height * scale;
+        // PdfBitmap only takes JPEG/PNG: normalise everything to JPEG.
+        bytes = Uint8List.fromList(img.encodeJpg(decoded, quality: 90));
+      }
+      page.graphics.drawRectangle(
+          brush: PdfSolidBrush(PdfColor(255, 255, 255)),
+          bounds: Rect.fromLTWH(0, 0, cs.width, cs.height));
+      page.graphics.drawImage(PdfBitmap(bytes),
+          Rect.fromLTWH((cs.width - pw) / 2, (cs.height - ph) / 2, pw, ph));
+    }
+    return Uint8List.fromList(await doc.save());
+  } finally {
+    doc.dispose();
+  }
+}
 
 Future<Uint8List> _buildEditedJob(Map<String, dynamic> job) async {
   final srcBytes = job['src'] as Uint8List?;
