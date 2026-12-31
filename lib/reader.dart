@@ -1740,11 +1740,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 child: Icon(Icons.lock,
                     size: 18, color: Color(0xFFFFB703)),
               ),
-                    child: const Icon(Icons.open_in_full,
-                        size: 16, color: Colors.white),
-                  ),
-                ),
-              ),
           ],
         ),
       );
