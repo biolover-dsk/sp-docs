@@ -4701,6 +4701,17 @@ class _ZoomablePageState extends State<_ZoomablePage>
   double _scale = 1;
   double _dpi = 140;
   Offset _doubleTapPos = Offset.zero;
+  // Raw-pointer pinch/pan. InteractiveViewer got stuck zoomed because
+  // panEnabled toggled mid-gesture and its scale recognizer lost the
+  // arena to the parent scroll/page view on pinch-out. A Listener
+  // never competes: 2 fingers always pinch (in AND out), 1 finger
+  // pans only while zoomed, otherwise parent scroll/swipe wins.
+  final Map<int, Offset> _pointers = {};
+  double _pinchStartDist = 0;
+  Matrix4 _pinchStartMatrix = Matrix4.identity();
+  Offset _pinchStartFocal = Offset.zero;
+  Offset? _panLast;
+  Size _box = Size.zero;
 
   static double _dpiFor(double scale) {
     if (scale > 3.0) return 240;
@@ -4739,12 +4750,85 @@ class _ZoomablePageState extends State<_ZoomablePage>
     if (wantDpi != _dpi && (wantDpi > _dpi || scale <= 1.05)) {
       setState(() => _dpi = wantDpi);
     }
-    if ((zoomed != wasZoomed || (scale - _scale).abs() > 0.02) && mounted) {
-      setState(() => _scale = scale);
-    } else {
-      _scale = scale;
-    }
+    _scale = scale;
     if (zoomed != wasZoomed) widget.onZoomChanged?.call(zoomed);
+  }
+
+  Matrix4 _clamped(Matrix4 m) {
+    final s = m.getMaxScaleOnAxis();
+    var tx = m.getTranslation().x;
+    var ty = m.getTranslation().y;
+    if (s <= 1) {
+      tx = _box.width * (1 - s) / 2;
+      ty = _box.height * (1 - s) / 2;
+    } else {
+      tx = tx.clamp(_box.width * (1 - s), 0.0);
+      ty = ty.clamp(_box.height * (1 - s), 0.0);
+    }
+    return Matrix4.identity()
+      ..setEntry(0, 0, s)
+      ..setEntry(1, 1, s)
+      ..setEntry(0, 3, tx)
+      ..setEntry(1, 3, ty);
+  }
+
+  void _animateTo(Matrix4 target) {
+    _animateTo(target);
+  }
+
+  void _pointerDown(PointerDownEvent e) {
+    if (widget.locked) return;
+    _anim.stop();
+    _pointers[e.pointer] = e.localPosition;
+    if (_pointers.length == 2) {
+      final pts = _pointers.values.toList();
+      _pinchStartDist = (pts[0] - pts[1]).distance;
+      _pinchStartFocal = (pts[0] + pts[1]) / 2;
+      _pinchStartMatrix = _ctrl.value.clone();
+      _panLast = null;
+    } else if (_pointers.length == 1 && _scale > 1.02) {
+      _panLast = e.localPosition;
+    }
+  }
+
+  void _pointerMove(PointerMoveEvent e) {
+    if (widget.locked || !_pointers.containsKey(e.pointer)) return;
+    _pointers[e.pointer] = e.localPosition;
+    if (_pointers.length >= 2 && _pinchStartDist > 0) {
+      final pts = _pointers.values.take(2).toList();
+      final dist = (pts[0] - pts[1]).distance;
+      final focal = (pts[0] + pts[1]) / 2;
+      final startScale = _pinchStartMatrix.getMaxScaleOnAxis();
+      // Allow pinching below 1 (to 0.85) so zoom-out always responds;
+      // it snaps back to fit on release.
+      final want = (startScale * dist / _pinchStartDist).clamp(0.85, 5.0);
+      final ratio = want / startScale;
+      final m = Matrix4.identity()
+        ..translate(focal.dx, focal.dy)
+        ..scale(ratio)
+        ..translate(-_pinchStartFocal.dx, -_pinchStartFocal.dy)
+        ..multiply(_pinchStartMatrix);
+      _ctrl.value = _clamped(m);
+    } else if (_pointers.length == 1 && _panLast != null) {
+      final delta = e.localPosition - _panLast!;
+      _panLast = e.localPosition;
+      final m = _ctrl.value.clone()
+        ..setEntry(0, 3, _ctrl.value.getTranslation().x + delta.dx)
+        ..setEntry(1, 3, _ctrl.value.getTranslation().y + delta.dy);
+      _ctrl.value = _clamped(m);
+    }
+  }
+
+  void _pointerUp(PointerEvent e) {
+    _pointers.remove(e.pointer);
+    if (_pointers.length == 1 && _scale > 1.02) {
+      _panLast = _pointers.values.first;
+    } else {
+      _panLast = null;
+    }
+    if (_pointers.isEmpty && _scale < 1.08) {
+      _animateTo(Matrix4.identity()); // always back to fit
+    }
   }
 
   void _doubleTap(Size viewport) {
@@ -4788,7 +4872,7 @@ class _ZoomablePageState extends State<_ZoomablePage>
           pageH = vw / widget.aspect;
           boxH = pageH;
         }
-        final zoomed = _scale > 1.05;
+        _box = Size(vw, boxH);
         return SizedBox(
           width: vw,
           height: boxH,
@@ -4804,23 +4888,27 @@ class _ZoomablePageState extends State<_ZoomablePage>
                   },
             onDoubleTapDown: (d) => _doubleTapPos = d.localPosition,
             onDoubleTap: () => _doubleTap(Size(vw, boxH)),
-            child: InteractiveViewer(
-              transformationController: _ctrl,
-              minScale: 1,
-              maxScale: 5,
-              boundaryMargin: EdgeInsets.zero,
-              // Pan only when zoomed (else swipe/scroll must win);
-              // nothing moves while writing.
-              panEnabled: !widget.locked && zoomed,
-              scaleEnabled: !widget.locked,
-              child: SizedBox(
-                width: vw,
-                height: boxH,
-                child: Center(
+            child: Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: _pointerDown,
+              onPointerMove: _pointerMove,
+              onPointerUp: _pointerUp,
+              onPointerCancel: _pointerUp,
+              child: ClipRect(
+                child: ValueListenableBuilder<Matrix4>(
+                  valueListenable: _ctrl,
+                  builder: (_, matrix, child) =>
+                      Transform(transform: matrix, child: child),
                   child: SizedBox(
-                    width: pageW,
-                    height: pageH,
-                    child: widget.builder(_dpi),
+                    width: vw,
+                    height: boxH,
+                    child: Center(
+                      child: SizedBox(
+                        width: pageW,
+                        height: pageH,
+                        child: widget.builder(_dpi),
+                      ),
+                    ),
                   ),
                 ),
               ),
