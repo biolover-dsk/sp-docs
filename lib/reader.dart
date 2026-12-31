@@ -518,7 +518,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // Reading position / appearance
   int _current = 0;
   _ViewMode _viewMode = _ViewMode.normal;
-  _LayoutMode _layout = _LayoutMode.continuous;
+  _LayoutMode _layout = _LayoutMode.single; // full-screen page first: pinch/double-tap zoom, swipe to turn
   double _brightness = 1.0;
   bool _keepScreenOn = false; // stored setting; see note in settings sheet
   double _autoSpeed = 40; // px per second
@@ -549,7 +549,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
   double _inkWidth = 0.006;
   _Stroke? _liveStroke;
   int _erasePage = 0;
+  int? _inkPointer; // active drawing finger; others are ignored
   _OverlayImage? _selectedImage;
+  bool _pageZoomed = false; // current page zoomed >1: PageView locked so pan works
 
   // Search
   String _searchQuery = '';
@@ -689,6 +691,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _splitB = pages.length > 1 ? 1 : 0;
       _edited = false;
       _tool = _Tool.none;
+      _pageZoomed = false;
       _selectedImage = null;
       _strokes.clear();
       _notes.clear();
@@ -875,15 +878,24 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Future<Uint8List?> _raster(int orig, double dpi) {
     final key = '${orig}_${dpi.round()}';
-    return _rasterCache.putIfAbsent(key, () async {
+    final hit = _rasterCache[key];
+    if (hit != null) return hit;
+    // High-DPI renders are big; keep the cache small (oldest first out).
+    while (_rasterCache.length >= 18) {
+      _rasterCache.remove(_rasterCache.keys.first);
+    }
+    final fut = () async {
       try {
         await for (final page
             in Printing.raster(_bytes!, pages: [orig], dpi: dpi)) {
           return await page.toPng();
         }
       } catch (_) {}
+      _rasterCache.remove(key); // do not cache failures
       return null;
-    });
+    }();
+    _rasterCache[key] = fut;
+    return fut;
   }
 
   // ----- navigation -----
@@ -1051,7 +1063,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   // ----- one page (image + annotations + overlay images) -----
 
-  Widget _pageImage(_PageRef ref, {required bool thumb}) {
+  Widget _pageImage(_PageRef ref, {required bool thumb, double dpi = 160}) {
     Widget inner;
     if (ref.photo != null) {
       inner = Image.memory(ref.photo!, fit: BoxFit.contain);
@@ -1065,41 +1077,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 style: TextStyle(color: kMuted, fontWeight: FontWeight.w600)),
       );
     } else {
-      inner = FutureBuilder<Uint8List?>(
-        future: _raster(ref.orig!, thumb ? 48 : 135),
-        builder: (ctx, snap) {
-          if (snap.connectionState != ConnectionState.done) {
-            return Container(
-              color: Colors.white,
-              alignment: Alignment.center,
-              child: const SizedBox(
-                width: 26,
-                height: 26,
-                child: CircularProgressIndicator(strokeWidth: 2.5),
-              ),
-            );
-          }
-          final png = snap.data;
-          if (png == null) {
-            return Container(
-              color: Colors.white,
-              alignment: Alignment.center,
-              padding: const EdgeInsets.all(12),
-              child: const Text('Could not render this page',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: kMuted)),
-            );
-          }
-          return Image.memory(png, fit: BoxFit.fill, gaplessPlayback: true);
-        },
-      );
+      inner = _RasterImage(future: _raster(ref.orig!, thumb ? 48 : dpi));
     }
     return ColorFiltered(colorFilter: _colorFilter, child: inner);
   }
 
   /// Full page stack at its natural aspect ratio, with crop applied as a
   /// window over the full page (so annotation coordinates stay stable).
-  Widget _buildPage(int index, {bool thumb = false, bool interactive = true}) {
+  Widget _buildPage(int index,
+      {bool thumb = false, bool interactive = true, double dpi = 160}) {
     final ref = _pages[index];
     final pageStack = LayoutBuilder(
       builder: (ctx, cons) {
@@ -1108,7 +1094,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         return Stack(
           fit: StackFit.expand,
           children: [
-            _pageImage(ref, thumb: thumb),
+            _pageImage(ref, thumb: thumb, dpi: dpi),
             if (!thumb)
               CustomPaint(
                 painter: _StrokePainter(
@@ -1120,15 +1106,38 @@ class _ReaderScreenState extends State<ReaderScreen> {
             if (!thumb && interactive) ..._notePins(index, w, h),
             if (!thumb && interactive && _tool != _Tool.none)
               Positioned.fill(
-                child: GestureDetector(
+                // Listener, not a pan GestureDetector: ink starts instantly
+                // and never enters the scroll gesture arena, so the page
+                // cannot move under the finger while writing. Scrolling /
+                // page-swipe are also locked while a tool is active.
+                child: Listener(
                   behavior: HitTestBehavior.opaque,
-                  onTapDown: _tool == _Tool.sticky
-                      ? (d) => _addStickyNote(
-                          index, d.localPosition.dx / w, d.localPosition.dy / h)
-                      : null,
-                  onPanStart: (d) => _panStart(index, d.localPosition, w, h),
-                  onPanUpdate: (d) => _panUpdate(d.localPosition, w, h),
-                  onPanEnd: (_) => _panEnd(),
+                  onPointerDown: (d) {
+                    if (_inkPointer != null) return; // one finger only
+                    _inkPointer = d.pointer;
+                    if (_tool == _Tool.sticky) {
+                      _addStickyNote(index, d.localPosition.dx / w,
+                          d.localPosition.dy / h);
+                    } else {
+                      _panStart(index, d.localPosition, w, h);
+                    }
+                  },
+                  onPointerMove: (d) {
+                    if (d.pointer != _inkPointer) return;
+                    if (_tool != _Tool.sticky) {
+                      _panUpdate(d.localPosition, w, h);
+                    }
+                  },
+                  onPointerUp: (d) {
+                    if (d.pointer != _inkPointer) return;
+                    _inkPointer = null;
+                    if (_tool != _Tool.sticky) _panEnd();
+                  },
+                  onPointerCancel: (d) {
+                    if (d.pointer != _inkPointer) return;
+                    _inkPointer = null;
+                    if (_tool != _Tool.sticky) _panEnd();
+                  },
                 ),
               ),
           ],
@@ -1333,13 +1342,31 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   // ----- layouts -----
 
-  Widget _zoomable(Widget child) {
-    return InteractiveViewer(
-      minScale: 1,
-      maxScale: 5,
-      panEnabled: _tool == _Tool.none,
-      scaleEnabled: _tool == _Tool.none,
-      child: Center(child: child),
+  double _displayAspect(int index) {
+    final ref = _pages[index];
+    final cs = ref.croppedSize;
+    final rotated = ref.rotation % 180 != 0;
+    return rotated ? cs.height / cs.width : cs.width / cs.height;
+  }
+
+  /// Pinch + double-tap zoom for one page. [fit] = whole page fits the
+  /// screen (single / two-page / split); otherwise the page keeps its
+  /// natural height in the continuous list. Zooming re-renders the page
+  /// at higher DPI so text turns sharp instead of blurry.
+  Widget _zoomablePage(int index, {bool fit = true}) {
+    return _ZoomablePage(
+      key: ValueKey('zoom_${_layout.name}_$index'),
+      aspect: _displayAspect(index),
+      fit: fit,
+      locked: _tool != _Tool.none, // pen active: page must not move
+      onZoomChanged: fit && _layout == _LayoutMode.single
+          ? (z) {
+              if (z != _pageZoomed && mounted) {
+                setState(() => _pageZoomed = z);
+              }
+            }
+          : null,
+      builder: (dpi) => _buildPage(index, dpi: dpi),
     );
   }
 
@@ -1364,39 +1391,84 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   Widget _continuousList() {
+    final drawing = _tool != _Tool.none;
     return ListView.builder(
       controller: _scrollCtrl,
+      // Pen active: list cannot scroll, only the ink moves.
+      physics: drawing
+          ? const NeverScrollableScrollPhysics()
+          : const ClampingScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
       // page, "+" separator, page, "+" separator, ... (also after last)
       itemCount: _pageCount * 2,
       itemBuilder: (ctx, i) {
         if (i.isOdd) return _insertSeparator(i ~/ 2);
         final page = i ~/ 2;
-        return GestureDetector(
-          onTap: () {
-            if (_current != page) {
-              setState(() => _current = page);
-              _persistPosition();
-            }
-          },
-          child: _buildPage(page),
+        return Stack(
+          children: [
+            _zoomablePage(page, fit: false),
+            Positioned(
+              top: 6,
+              right: 6,
+              child: Material(
+                color: Colors.white.withValues(alpha: 0.92),
+                shape: const CircleBorder(),
+                elevation: 2,
+                child: IconButton(
+                  tooltip: 'Open this page full screen',
+                  icon: const Icon(Icons.fullscreen, size: 20),
+                  onPressed: () {
+                    setState(() {
+                      _current = page;
+                      _layout = _LayoutMode.single;
+                      _pageZoomed = false;
+                    });
+                    _persistPosition();
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (_pageCtrl.hasClients) _pageCtrl.jumpToPage(page);
+                    });
+                    showActionFeedback(context, FeedbackKind.open,
+                        message: 'Page ${page + 1} full screen', big: false);
+                  },
+                ),
+              ),
+            ),
+          ],
         );
       },
     );
   }
 
   Widget _singlePage() {
-    return PageView.builder(
-      controller: _pageCtrl,
-      itemCount: _pageCount,
-      onPageChanged: (i) {
-        setState(() => _current = i);
-        _persistPosition();
-      },
-      itemBuilder: (ctx, i) => Padding(
-        padding: const EdgeInsets.all(12),
-        child: _zoomable(_buildPage(i)),
-      ),
+    final drawing = _tool != _Tool.none;
+    return Column(
+      children: [
+        Expanded(
+          child: PageView.builder(
+            controller: _pageCtrl,
+            // User asked: swipe right = next page, swipe left = previous.
+            reverse: true,
+            // Locked while writing (ink only) or while zoomed (pan the
+            // zoomed page; pinch / double-tap out, then swipe to turn).
+            physics: (drawing || _pageZoomed)
+                ? const NeverScrollableScrollPhysics()
+                : const PageScrollPhysics(),
+            itemCount: _pageCount,
+            onPageChanged: (i) {
+              setState(() {
+                _current = i;
+                _pageZoomed = false;
+              });
+              _persistPosition();
+            },
+            itemBuilder: (ctx, i) => Padding(
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+              child: _zoomablePage(i),
+            ),
+          ),
+        ),
+        _insertSeparator(_current),
+      ],
     );
   }
 
@@ -1404,6 +1476,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final pairs = (_pageCount + 1) ~/ 2;
     return PageView.builder(
       controller: _pairCtrl,
+      physics: _tool != _Tool.none
+          ? const NeverScrollableScrollPhysics()
+          : const PageScrollPhysics(),
       itemCount: pairs,
       onPageChanged: (i) {
         setState(() => _current = math.min(i * 2, _pageCount - 1));
@@ -1417,11 +1492,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Expanded(child: _zoomable(_buildPage(left))),
+              Expanded(child: _zoomablePage(left)),
               const SizedBox(width: 8),
               Expanded(
                 child: right < _pageCount
-                    ? _zoomable(_buildPage(right))
+                    ? _zoomablePage(right)
                     : const SizedBox.shrink(),
               ),
             ],
@@ -1471,7 +1546,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           Expanded(
             child: Padding(
               padding: const EdgeInsets.all(8),
-              child: _zoomable(_buildPage(page.clamp(0, _pageCount - 1))),
+              child: _zoomablePage(page.clamp(0, _pageCount - 1)),
             ),
           ),
         ],
@@ -2250,7 +2325,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   void _setLayout(_LayoutMode layout) {
     _stopAutoScroll();
-    setState(() => _layout = layout);
+    setState(() {
+      _layout = layout;
+      _pageZoomed = false;
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _jumpTo(_current, animate: false);
     });
@@ -2414,8 +2492,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    'Tip: pinch to zoom in single, two-page and split '
-                    'layouts. Your last page is remembered automatically.',
+                    'Tip: pinch or double-tap to zoom any page — zoomed text '
+                    're-renders sharp. Swipe right for the next page, '
+                    'left for the previous. Your last page is remembered '
+                    'automatically.',
                     style: TextStyle(color: kMuted, height: 1.4),
                   ),
                 ],
@@ -4204,6 +4284,228 @@ class _ReaderScreenState extends State<ReaderScreen> {
 // ---------------------------------------------------------------------------
 // Stroke painter (screen overlay; same shapes are burned in on save)
 // ---------------------------------------------------------------------------
+
+
+// ---------------------------------------------------------------------------
+// Zoomable page + sharp re-render
+// ---------------------------------------------------------------------------
+
+/// Page image that keeps showing the previous (lower-DPI) render while a
+/// sharper one loads, then swaps — no white flash / spinner on zoom.
+class _RasterImage extends StatefulWidget {
+  final Future<Uint8List?> future;
+  const _RasterImage({required this.future});
+  @override
+  State<_RasterImage> createState() => _RasterImageState();
+}
+
+class _RasterImageState extends State<_RasterImage> {
+  Uint8List? _png;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _listen(widget.future);
+  }
+
+  @override
+  void didUpdateWidget(_RasterImage old) {
+    super.didUpdateWidget(old);
+    if (old.future != widget.future) _listen(widget.future);
+  }
+
+  void _listen(Future<Uint8List?> f) {
+    f.then((png) {
+      if (!mounted || f != widget.future) return;
+      setState(() {
+        if (png != null) {
+          _png = png;
+          _failed = false;
+        } else if (_png == null) {
+          _failed = true;
+        }
+      });
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_png != null) {
+      return Image.memory(_png!, fit: BoxFit.fill, gaplessPlayback: true);
+    }
+    return Container(
+      color: Colors.white,
+      alignment: Alignment.center,
+      padding: const EdgeInsets.all(12),
+      child: _failed
+          ? const Text('Could not render this page',
+              textAlign: TextAlign.center, style: TextStyle(color: kMuted))
+          : const SizedBox(
+              width: 26,
+              height: 26,
+              child: CircularProgressIndicator(strokeWidth: 2.5)),
+    );
+  }
+}
+
+/// Pinch zoom + double-tap zoom + pan-when-zoomed for one PDF page.
+///
+/// - At scale 1, panning is OFF so PageView swipe / list scroll work.
+/// - Zoomed in, panning is ON and the parent locks page-turning.
+/// - While a pen/tool is active ([locked]) zoom and pan are both OFF:
+///   the page stays still and only the ink moves.
+/// - Zooming raises the render DPI in tiers (160 -> 220 -> 280 -> 320),
+///   so the page is re-rendered sharp instead of a blurry upscale. The
+///   old render stays on screen until the sharp one is ready.
+class _ZoomablePage extends StatefulWidget {
+  final double aspect; // width / height as displayed
+  final bool fit; // fit whole page in viewport vs natural height
+  final bool locked; // drawing tool active
+  final ValueChanged<bool>? onZoomChanged;
+  final Widget Function(double dpi) builder;
+  const _ZoomablePage({
+    super.key,
+    required this.aspect,
+    required this.fit,
+    required this.locked,
+    required this.builder,
+    this.onZoomChanged,
+  });
+  @override
+  State<_ZoomablePage> createState() => _ZoomablePageState();
+}
+
+class _ZoomablePageState extends State<_ZoomablePage>
+    with SingleTickerProviderStateMixin {
+  final _ctrl = TransformationController();
+  late final AnimationController _anim;
+  Animation<Matrix4>? _animMatrix;
+  double _scale = 1;
+  double _dpi = 160;
+  Offset _doubleTapPos = Offset.zero;
+
+  static double _dpiFor(double scale) {
+    if (scale > 3.0) return 320;
+    if (scale > 2.0) return 280;
+    if (scale > 1.3) return 220;
+    return 160;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _anim = AnimationController(
+        vsync: this, duration: const Duration(milliseconds: 260))
+      ..addListener(() {
+        final m = _animMatrix?.value;
+        if (m != null) _ctrl.value = m;
+      });
+    _ctrl.addListener(_onTransform);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.removeListener(_onTransform);
+    _ctrl.dispose();
+    _anim.dispose();
+    super.dispose();
+  }
+
+  void _onTransform() {
+    final scale = _ctrl.value.getMaxScaleOnAxis();
+    final zoomed = scale > 1.05;
+    final wasZoomed = _scale > 1.05;
+    // Ask for a sharper render as soon as a tier is crossed (the old
+    // image stays visible until it arrives), and drop back at scale 1.
+    final wantDpi = _dpiFor(scale);
+    if (wantDpi != _dpi && (wantDpi > _dpi || scale <= 1.05)) {
+      setState(() => _dpi = wantDpi);
+    }
+    if ((zoomed != wasZoomed || (scale - _scale).abs() > 0.02) && mounted) {
+      setState(() => _scale = scale);
+    } else {
+      _scale = scale;
+    }
+    if (zoomed != wasZoomed) widget.onZoomChanged?.call(zoomed);
+  }
+
+  void _doubleTap(Size viewport) {
+    if (widget.locked) return;
+    final Matrix4 target;
+    if (_scale > 1.05) {
+      target = Matrix4.identity();
+    } else {
+      const s = 2.5;
+      // Keep the tapped point under the finger: t = (1 - s) * p,
+      // clamped so the page cannot be thrown off-screen.
+      final tx = ((1 - s) * _doubleTapPos.dx)
+          .clamp(viewport.width * (1 - s), 0.0);
+      final ty = ((1 - s) * _doubleTapPos.dy)
+          .clamp(viewport.height * (1 - s), 0.0);
+      target = Matrix4.identity()
+        ..setEntry(0, 0, s)
+        ..setEntry(1, 1, s)
+        ..setEntry(0, 3, tx)
+        ..setEntry(1, 3, ty);
+    }
+    _animMatrix = Matrix4Tween(begin: _ctrl.value, end: target)
+        .animate(CurvedAnimation(parent: _anim, curve: Curves.easeOut));
+    _anim.forward(from: 0);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (ctx, cons) {
+        final vw = cons.maxWidth;
+        final double pageW;
+        final double pageH;
+        final double boxH;
+        if (widget.fit) {
+          boxH = cons.maxHeight.isFinite ? cons.maxHeight : vw / widget.aspect;
+          pageW = math.min(vw, boxH * widget.aspect);
+          pageH = pageW / widget.aspect;
+        } else {
+          pageW = vw;
+          pageH = vw / widget.aspect;
+          boxH = pageH;
+        }
+        final zoomed = _scale > 1.05;
+        return SizedBox(
+          width: vw,
+          height: boxH,
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onDoubleTapDown: (d) => _doubleTapPos = d.localPosition,
+            onDoubleTap: () => _doubleTap(Size(vw, boxH)),
+            child: InteractiveViewer(
+              transformationController: _ctrl,
+              minScale: 1,
+              maxScale: 5,
+              boundaryMargin: EdgeInsets.zero,
+              // Pan only when zoomed (else swipe/scroll must win);
+              // nothing moves while writing.
+              panEnabled: !widget.locked && zoomed,
+              scaleEnabled: !widget.locked,
+              child: SizedBox(
+                width: vw,
+                height: boxH,
+                child: Center(
+                  child: SizedBox(
+                    width: pageW,
+                    height: pageH,
+                    child: widget.builder(_dpi),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
 
 class _StrokePainter extends CustomPainter {
   final List<_Stroke> strokes;
