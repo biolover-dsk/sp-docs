@@ -7,6 +7,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 import 'package:file_selector/file_selector.dart';
 import 'errors.dart';
+import 'phone_save.dart';
 import 'feedback.dart';
 import 'settings.dart';
 
@@ -186,7 +187,8 @@ Future<void> saveFileFlow(BuildContext context, File file) async {
       );
       if (loc == null) return;
       final bytes = await file.readAsBytes();
-      await XFile.fromData(bytes, name: name).saveTo(loc.path);
+      // loc.path is a content:// URI on Android, not a file path.
+      await writeToPickedLocation(loc.path, bytes);
       if (context.mounted) {
         showActionFeedback(context, FeedbackKind.save,
             message: 'Saved to phone');

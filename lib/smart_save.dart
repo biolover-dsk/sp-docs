@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 
 import 'errors.dart';
+import 'phone_save.dart';
 import 'feedback.dart';
 import 'settings.dart';
 import 'theme.dart';
@@ -646,9 +647,16 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
             widget.originalPath != null &&
             files.length == 1 &&
             _format == _Format.pdf) {
-          await files.first.copy(widget.originalPath!);
-          await _registerInLibrary([File(widget.originalPath!)]);
-          return 'Original file updated';
+          try {
+            await files.first.copy(widget.originalPath!);
+            await _registerInLibrary([File(widget.originalPath!)]);
+            return 'Original file updated';
+          } catch (_) {
+            // Original came from another app (content:// / read-only):
+            // keep the edit safe in Downloads instead of failing.
+            await saveFileToDownloads(files.first);
+            return 'Original was read-only, saved to Downloads/SP Docs';
+          }
         }
         final dir = Directory('${docs.path}/library');
         final saved = <File>[];
@@ -661,6 +669,28 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
   }
 
   Future<String?> _saveToPhone(List<File> files) async {
+    // Primary: Downloads/SP Docs via MediaStore (permission popup on
+    // Android 9 and below, none needed on Android 10+).
+    try {
+      await requestStoragePermission();
+      var done = 0;
+      for (final f in files) {
+        await saveFileToDownloads(f);
+        done++;
+        _setProgress(done / files.length,
+            'Saved $done of ${files.length} to Downloads');
+      }
+      return files.length == 1
+          ? 'Saved to Downloads/SP Docs'
+          : 'Saved ${files.length} files to Downloads/SP Docs';
+    } on MissingPluginException {
+      // fall through to SAF picker below
+    } on PlatformException catch (e) {
+      if (e.code == 'PERMISSION_DENIED') rethrow;
+      // fall through to SAF picker below
+    }
+    // Fallback: let the user pick the exact location (SAF). The picked
+    // location is a content:// URI on Android, written natively.
     if (files.length == 1) {
       final name = files.first.path.split('/').last;
       final ext = name.split('.').last;
@@ -671,15 +701,21 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
         suggestedName: name,
       );
       if (loc == null) return null;
-      final bytes = await files.first.readAsBytes();
-      await XFile.fromData(bytes, name: name).saveTo(loc.path);
+      await writeToPickedLocation(loc.path, await files.first.readAsBytes());
       return 'Saved to phone storage';
     }
-    final dirPath = await getDirectoryPath();
-    if (dirPath == null) return null;
     var done = 0;
     for (final f in files) {
-      await _uniqueCopy(f, Directory(dirPath));
+      final name = f.path.split('/').last;
+      final ext = name.split('.').last;
+      final loc = await getSaveLocation(
+        acceptedTypeGroups: [
+          XTypeGroup(label: ext.toUpperCase(), extensions: [ext])
+        ],
+        suggestedName: name,
+      );
+      if (loc == null) return done == 0 ? null : 'Saved $done files';
+      await writeToPickedLocation(loc.path, await f.readAsBytes());
       done++;
       _setProgress(done / files.length, 'Saved $done of ${files.length}');
     }

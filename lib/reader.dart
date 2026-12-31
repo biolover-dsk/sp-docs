@@ -52,6 +52,7 @@ import 'package:syncfusion_flutter_pdf/pdf.dart';
 import 'errors.dart';
 import 'feedback.dart';
 import 'office_reader.dart';
+import 'phone_save.dart';
 import 'part6.dart' show Library, LibEntry;
 import 'settings.dart';
 import 'theme.dart';
@@ -4085,7 +4086,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
         suggestedName: suggested,
       );
       if (loc != null) {
-        await XFile.fromData(bytes, name: suggested).saveTo(loc.path);
+        // loc.path is a content:// URI on Android, not a file path.
+        await writeToPickedLocation(loc.path, bytes);
         if (mounted) {
           setState(() => _edited = false);
           showActionFeedback(context, FeedbackKind.save,

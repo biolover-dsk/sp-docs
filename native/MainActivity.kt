@@ -8,6 +8,10 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.Manifest
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -25,6 +29,37 @@ class MainActivity : FlutterFragmentActivity() {
     private var openWithChannel: MethodChannel? = null
     private var pendingPdfUri: Uri? = null
     private var pendingPdfName: String? = null
+    private var pendingPermission: ((Boolean) -> Unit)? = null
+
+    /// Android 9 and below need the storage permission (direct Allow
+    /// popup). Android 10+ saves through MediaStore, no popup needed.
+    private fun ensureStoragePermission(callback: (Boolean) -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            callback(true); return
+        }
+        if (ContextCompat.checkSelfPermission(
+                this, Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            callback(true); return
+        }
+        pendingPermission = callback
+        ActivityCompat.requestPermissions(
+            this, arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 7101
+        )
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 7101) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            pendingPermission?.invoke(granted)
+            pendingPermission = null
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -35,14 +70,60 @@ class MainActivity : FlutterFragmentActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "saveImage" -> {
+                        val bytes = call.argument<ByteArray>("bytes")
+                        val name = call.argument<String>("name") ?: "image.jpg"
+                        val folder = call.argument<String>("folder") ?: "SP Docs"
+                        if (bytes == null) {
+                            result.error("SAVE_FAILED", "bytes missing", null)
+                        } else ensureStoragePermission { granted ->
+                            if (!granted) {
+                                result.error("PERMISSION_DENIED",
+                                    "Storage permission denied. Tap Allow to save to Gallery.", null)
+                            } else try {
+                                result.success(saveImage(bytes, name, folder))
+                            } catch (e: Exception) {
+                                result.error("SAVE_FAILED", e.message, null)
+                            }
+                        }
+                    }
+                    "saveFile" -> {
+                        // PDF/JPG/etc -> Downloads/SP Docs (MediaStore).
+                        val bytes = call.argument<ByteArray>("bytes")
+                        val name = call.argument<String>("name") ?: "document.pdf"
+                        val mime = call.argument<String>("mime")
+                            ?: "application/octet-stream"
+                        if (bytes == null) {
+                            result.error("SAVE_FAILED", "bytes missing", null)
+                        } else ensureStoragePermission { granted ->
+                            if (!granted) {
+                                result.error("PERMISSION_DENIED",
+                                    "Storage permission denied. Tap Allow to save to Downloads.", null)
+                            } else try {
+                                result.success(saveFileToDownloads(bytes, name, mime))
+                            } catch (e: Exception) {
+                                result.error("SAVE_FAILED", e.message, null)
+                            }
+                        }
+                    }
+                    "writeToUri" -> {
+                        // SAF picker gives a content:// URI, not a file path.
                         try {
+                            val uri = call.argument<String>("uri")
+                                ?: throw IllegalArgumentException("uri missing")
                             val bytes = call.argument<ByteArray>("bytes")
                                 ?: throw IllegalArgumentException("bytes missing")
-                            val name = call.argument<String>("name") ?: "image.jpg"
-                            val folder = call.argument<String>("folder") ?: "SP Docs"
-                            result.success(saveImage(bytes, name, folder))
+                            contentResolver.openOutputStream(Uri.parse(uri), "wt")
+                                ?.use { it.write(bytes) }
+                                ?: throw IllegalStateException(
+                                    "Could not open the picked location for writing")
+                            result.success(true)
                         } catch (e: Exception) {
                             result.error("SAVE_FAILED", e.message, null)
+                        }
+                    }
+                    "requestStoragePermission" -> {
+                        ensureStoragePermission { granted ->
+                            result.success(granted)
                         }
                     }
                     "open" -> {
@@ -272,6 +353,61 @@ class MainActivity : FlutterFragmentActivity() {
             val file = File(dir, safeName)
             FileOutputStream(file).use { it.write(bytes) }
             MediaScannerConnection.scanFile(this, arrayOf(file.absolutePath), arrayOf("image/jpeg"), null)
+            return file.absolutePath
+        }
+    }
+
+    /// Saves any file to Downloads/SP Docs so it is visible in the
+    /// phone's Downloads / Files app. Android 10+: MediaStore.Downloads
+    /// (no permission). Older: public Downloads folder (permission
+    /// already granted by ensureStoragePermission).
+    private fun saveFileToDownloads(
+        bytes: ByteArray, name: String, mime: String
+    ): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, mime)
+                put(MediaStore.Downloads.RELATIVE_PATH, "Download/SP Docs")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val collection = MediaStore.Downloads.getContentUri(
+                MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val uri = contentResolver.insert(collection, values)
+                ?: throw IllegalStateException(
+                    "Could not create file in Downloads/SP Docs")
+            try {
+                contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    ?: throw IllegalStateException(
+                        "Could not write to Downloads/SP Docs")
+            } catch (e: Exception) {
+                try { contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+                throw e
+            }
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            contentResolver.update(uri, values, null, null)
+            return uri.toString()
+        } else {
+            @Suppress("DEPRECATION")
+            val base = Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOWNLOADS)
+            val dir = File(base, "SP Docs")
+            if (!dir.exists() && !dir.mkdirs()) {
+                throw IllegalStateException(
+                    "Could not create Downloads/SP Docs folder")
+            }
+            var file = File(dir, name)
+            var n = 1
+            val dot = name.lastIndexOf('.')
+            while (file.exists()) {
+                val stem = if (dot > 0) name.substring(0, dot) else name
+                val ext = if (dot > 0) name.substring(dot) else ""
+                file = File(dir, "$stem ($n)$ext"); n++
+            }
+            FileOutputStream(file).use { it.write(bytes) }
+            MediaScannerConnection.scanFile(
+                this, arrayOf(file.absolutePath), arrayOf(mime), null)
             return file.absolutePath
         }
     }

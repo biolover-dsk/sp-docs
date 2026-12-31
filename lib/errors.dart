@@ -21,13 +21,18 @@ String friendlyError(Object e) {
       s.contains('header') || s.contains('not a pdf')) {
     return 'This file does not look like a valid PDF, or it is damaged. Try another file.';
   }
-  if (s.contains('permission') || s.contains('denied') || s.contains('access')) {
-    return 'Permission denied. Allow it in phone settings.';
+  if (s.contains('permission') || s.contains('denied')) {
+    return 'Permission denied. Tap Allow on the popup, or allow it in phone Settings > Apps > SP Docs > Permissions.\n\nCause: $e';
+  }
+  if (s.contains('content://') || s.contains('mediastore') ||
+      s.contains('downloads') || s.contains('save_failed') ||
+      s.contains('could not create') || s.contains('could not write')) {
+    return 'Could not save to phone storage. Try Phone Storage again (it saves to Downloads/SP Docs), or use Save in App.\n\nCause: $e';
   }
   if (s.contains('empty') || s.contains('no page') || s.contains('select')) {
     return 'Please select something first.';
   }
-  return 'Something went wrong. Please try again.';
+  return 'Something went wrong. Please try again.\n\nCause: $e';
 }
 
 Future<void> showError(BuildContext context, Object e, {String? title}) async {

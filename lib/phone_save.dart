@@ -1,0 +1,79 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/services.dart';
+
+/// Saving files to the phone.
+///
+/// Root cause of the old "Something went wrong" on Phone Storage: the
+/// SAF save picker returns a content:// URI, and the code treated it as
+/// a plain file path (XFile.saveTo / Directory copy), which always
+/// fails on Android. Now:
+///  1. Primary: native MediaStore save to Downloads/SP Docs
+///     (Android 10+ needs no permission; Android 9- shows the direct
+///     Allow popup first).
+///  2. Fallback: SAF folder/file picker, written through the native
+///     content-resolver (writeToUri), so content:// locations work.
+const _channel = MethodChannel('pdf_tools_shubh/gallery');
+
+String mimeForName(String name) {
+  final ext = name.split('.').last.toLowerCase();
+  return switch (ext) {
+    'pdf' => 'application/pdf',
+    'jpg' || 'jpeg' => 'image/jpeg',
+    'png' => 'image/png',
+    'txt' => 'text/plain',
+    'csv' => 'text/csv',
+    'docx' =>
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'xlsx' =>
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'pptx' =>
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    _ => 'application/octet-stream',
+  };
+}
+
+/// Shows the storage Allow popup on Android 9 and below; on Android 10+
+/// MediaStore needs no permission, so this returns true immediately.
+Future<bool> requestStoragePermission() async {
+  try {
+    return await _channel.invokeMethod<bool>('requestStoragePermission') ??
+        true;
+  } on MissingPluginException {
+    return true;
+  }
+}
+
+/// Saves [bytes] as Downloads/SP Docs/[name]. Returns the saved
+/// location (content URI or path). Throws with the actual cause.
+Future<String> saveBytesToDownloads(String name, Uint8List bytes) async {
+  final uri = await _channel.invokeMethod<String>('saveFile', {
+    'bytes': bytes,
+    'name': name,
+    'mime': mimeForName(name),
+  });
+  if (uri == null || uri.isEmpty) {
+    throw 'Downloads save returned empty location';
+  }
+  return uri;
+}
+
+Future<String> saveFileToDownloads(File file) async {
+  final name = file.path.split('/').last;
+  return saveBytesToDownloads(name, await file.readAsBytes());
+}
+
+/// Writes [bytes] to a location picked with the SAF save picker.
+/// [pickedPath] may be a content:// URI (Android) or a file path.
+Future<void> writeToPickedLocation(String pickedPath, Uint8List bytes) async {
+  if (pickedPath.startsWith('content://')) {
+    final ok = await _channel.invokeMethod<bool>('writeToUri', {
+      'uri': pickedPath,
+      'bytes': bytes,
+    });
+    if (ok != true) throw 'Could not write to the picked location';
+  } else {
+    await File(pickedPath).writeAsBytes(bytes, flush: true);
+  }
+}
