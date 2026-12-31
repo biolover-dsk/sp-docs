@@ -51,6 +51,7 @@ import 'package:syncfusion_flutter_pdf/pdf.dart';
 
 import 'errors.dart';
 import 'feedback.dart';
+import 'office_reader.dart';
 import 'part6.dart' show Library, LibEntry;
 import 'settings.dart';
 import 'theme.dart';
@@ -293,7 +294,7 @@ class _ReaderDashboardState extends State<ReaderDashboard> {
                         _refresh();
                       },
                       icon: const Icon(Icons.folder_open),
-                      label: const Text('Open PDF'),
+                      label: const Text('Open PDF / PPT / Word / Excel'),
                     ),
                   ],
                 ),
@@ -302,7 +303,7 @@ class _ReaderDashboardState extends State<ReaderDashboard> {
               TextField(
                 onChanged: (v) => setState(() => _query = v),
                 decoration: const InputDecoration(
-                  hintText: 'Search recent and favorite PDFs',
+                  hintText: 'Search recent and favorite files',
                   prefixIcon: Icon(Icons.search),
                 ),
               ),
@@ -318,7 +319,7 @@ class _ReaderDashboardState extends State<ReaderDashboard> {
                   child: Padding(
                     padding: EdgeInsets.all(22),
                     child: Text(
-                      'No PDFs yet.\nTap "Open PDF" to pick one from your phone. '
+                      'No files yet.\nTap "Open" to pick a PDF, PPT, Word, Excel, text or image file. '
                       'Files you save in SP Docs will appear here as Recent.',
                       textAlign: TextAlign.center,
                       style: TextStyle(height: 1.45, color: kMuted),
@@ -618,12 +619,27 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Future<void> _pickPdf() async {
     final file = await openFile(
       acceptedTypeGroups: const [
-        XTypeGroup(label: 'PDF', extensions: ['pdf'])
+        XTypeGroup(label: 'Documents', extensions: [
+          'pdf', 'ppt', 'pptx', 'doc', 'docx', 'xls', 'xlsx',
+          'txt', 'md', 'csv', 'odt', 'ods', 'odp',
+          'jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp',
+        ])
       ],
     );
     if (file == null) return;
     try {
       final bytes = await file.readAsBytes();
+      if (sniffExtension(bytes, file.name) != 'pdf') {
+        if (!mounted) return;
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) =>
+                OfficeReaderScreen(bytes: bytes, name: file.name),
+          ),
+        );
+        return;
+      }
       // file_selector gives a real path on most platforms; keep it so
       // "Save in Original" can write back when the path is writable.
       _originalPath = file.path.isEmpty ? null : file.path;
@@ -1768,7 +1784,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
               FilledButton.icon(
                 onPressed: _pickPdf,
                 icon: const Icon(Icons.folder_open),
-                label: const Text('Open PDF'),
+                label: const Text('Open PDF / PPT / Word / Excel'),
               ),
             ],
           ),

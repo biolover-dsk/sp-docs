@@ -97,13 +97,29 @@ jobs:
                           '        </provider>\n    ')
               t=t.replace('</application>', provider+'</application>',1)
           if 'android.intent.action.VIEW' not in t:
-              view_filter = ('            <intent-filter>\n'
+              # Open With: PDF + PowerPoint + Word + Excel + text + images.
+              # One intent-filter per mime type (Android merges data attrs).
+              mimes = ['application/pdf',
+                  'application/vnd.ms-powerpoint',
+                  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+                  'application/msword',
+                  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                  'application/vnd.ms-excel',
+                  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                  'application/vnd.oasis.opendocument.text',
+                  'application/vnd.oasis.opendocument.spreadsheet',
+                  'application/vnd.oasis.opendocument.presentation',
+                  'text/plain', 'text/csv',
+                  'image/jpeg', 'image/png', 'image/webp', 'image/gif']
+              view_filter = ''
+              for mime in mimes:
+                  view_filter += ('            <intent-filter>\n'
                              '                <action android:name="android.intent.action.VIEW"/>\n'
                              '                <category android:name="android.intent.category.DEFAULT"/>\n'
                              '                <category android:name="android.intent.category.BROWSABLE"/>\n'
                              '                <data android:scheme="content"/>\n'
                              '                <data android:scheme="file"/>\n'
-                             '                <data android:mimeType="application/pdf"/>\n'
+                             f'                <data android:mimeType="{mime}"/>\n'
                              '            </intent-filter>\n        ')
               t=t.replace('</activity>', view_filter+'</activity>',1)
           m.write_text(t)

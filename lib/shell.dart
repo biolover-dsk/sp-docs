@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'feedback.dart';
+import 'office_reader.dart';
 import 'part8.dart';
 import 'reader.dart';
 import 'theme.dart';
@@ -96,12 +97,13 @@ class _MainShellState extends State<MainShell> {
     // cold start, when pushing a route would be unsafe.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      final fileName =
+          name is String && name.isNotEmpty ? name : 'document.pdf';
       Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) => ReaderScreen(
-            initialBytes: bytes,
-            initialName: name is String && name.isNotEmpty ? name : 'PDF',
-          ),
+          builder: (_) => sniffExtension(bytes, fileName) == 'pdf'
+              ? ReaderScreen(initialBytes: bytes, initialName: fileName)
+              : OfficeReaderScreen(bytes: bytes, name: fileName),
         ),
       );
     });
