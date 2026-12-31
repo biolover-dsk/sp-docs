@@ -41,6 +41,7 @@ import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:image/image.dart' as img;
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
@@ -55,6 +56,7 @@ import 'office_reader.dart';
 import 'phone_save.dart';
 import 'reader/smooth_viewer.dart';
 import 'reader/thumbnails.dart';
+import 'reader/toc_index.dart';
 import 'resume.dart';
 import 'part6.dart' show Library, LibEntry;
 import 'settings.dart';
@@ -684,6 +686,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
   double _cumWidth = -1;
   int _cumCount = -1;
   List<_TocEntry> _toc = [];
+  // Offline Contents index (outline / printed index / headings / OCR),
+  // built progressively in the background; ValueNotifier so updating
+  // it never rebuilds the whole reader (lag-free).
+  final ValueNotifier<List<TocIndexEntry>> _indexEntries =
+      ValueNotifier<List<TocIndexEntry>>([]);
+  final ValueNotifier<double> _indexProgress = ValueNotifier<double>(0);
+  int _indexGen = 0;
+  String _indexKey = '';
+  bool _indexDone = false;
 
   // Annotations
   final List<_Stroke> _strokes = [];
@@ -816,6 +827,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
   @override
   void dispose() {
     _persistTimer?.cancel();
+    _indexGen++;
+    _indexEntries.dispose();
+    _indexProgress.dispose();
     _liveStrokeNotifier.dispose();
     _liveTick.dispose();
     _rasterCache.clear();
@@ -1259,6 +1273,266 @@ class _ReaderScreenState extends State<ReaderScreen> {
       out.clear();
     }
     _toc = out;
+    _startIndexBuild();
+  }
+
+
+  // ----- offline Contents index builder (background, progressive) -----
+
+  List<TocLine> _tocLinesForPage(int shownPage) {
+    final orig = _pages[shownPage].orig;
+    if (orig == null || _doc == null) return const [];
+    try {
+      final pageH = _pages[shownPage].size.height;
+      final lines = PdfTextExtractor(_doc!)
+          .extractTextLines(startPageIndex: orig);
+      return [
+        for (final l in lines)
+          if (cleanExtractedText(l.text).trim().isNotEmpty)
+            TocLine(cleanExtractedText(l.text).trim(),
+                fontSize: l.fontSize,
+                bold: () {
+                  try {
+                    final dynamic d = l;
+                    return '${d.fontStyle ?? ''}'
+                            .toLowerCase()
+                            .contains('bold') ||
+                        '${d.fontName ?? ''}'.toLowerCase().contains('bold');
+                  } catch (_) {
+                    return false;
+                  }
+                }(),
+                topFrac: pageH > 0 ? (l.bounds.top / pageH).clamp(0, 1) : 0),
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<List<TocLine>> _ocrLinesForPage(int shownPage) async {
+    final orig = _pages[shownPage].orig;
+    if (orig == null) return const [];
+    final png = await _raster(orig, 150);
+    if (png == null) return const [];
+    File? tmp;
+    try {
+      final dir = await getTemporaryDirectory();
+      tmp = File('${dir.path}/toc_ocr_$orig.png');
+      await tmp.writeAsBytes(png, flush: true);
+      // Devanagari first (Hindi + handwritten Hindi notes), Latin as
+      // fallback. Both fully offline in ML Kit.
+      for (final script in [
+        TextRecognitionScript.devanagiri,
+        TextRecognitionScript.latin,
+      ]) {
+        final recognizer = TextRecognizer(script: script);
+        try {
+          final result = await recognizer
+              .processImage(InputImage.fromFilePath(tmp.path))
+              .timeout(const Duration(seconds: 25));
+          final lines = <TocLine>[];
+          for (final block in result.blocks) {
+            for (final line in block.lines) {
+              final t = cleanExtractedText(line.text).trim();
+              if (t.isEmpty) continue;
+              lines.add(TocLine(t,
+                  fontSize: line.boundingBox.height / 4,
+                  topFrac: 0));
+            }
+          }
+          if (lines.isNotEmpty) {
+            // Normalise topFrac by order for heading scoring.
+            return [
+              for (var i = 0; i < lines.length; i++)
+                TocLine(lines[i].text,
+                    fontSize: lines[i].fontSize,
+                    topFrac: lines.length <= 1 ? 0 : i / lines.length),
+            ];
+          }
+        } catch (_) {
+        } finally {
+          await recognizer.close();
+        }
+      }
+    } catch (_) {
+    } finally {
+      try {
+        await tmp?.delete();
+      } catch (_) {}
+    }
+    return const [];
+  }
+
+  void _publishIndex(List<TocIndexEntry> entries, double progress) {
+    _indexEntries.value = mergeTocEntries(entries);
+    _indexProgress.value = progress.clamp(0, 1);
+  }
+
+  Future<void> _saveIndexCache(int nextPage, bool done) async {
+    if (_indexKey.isEmpty) return;
+    await saveTocCache(_indexKey, _indexEntries.value, nextPage, done);
+  }
+
+  /// Manual add / rename / delete from the Contents tab.
+  Future<void> _editIndexEntry([TocIndexEntry? existing]) async {
+    final ctrl = TextEditingController(text: existing?.title ?? '');
+    final page = existing?.page ?? _current;
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        title: Text(existing == null
+            ? 'Add to Contents · page ${page + 1}'
+            : 'Edit Contents entry'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+              hintText: 'Chapter / unit name (Hindi ya English)'),
+        ),
+        actions: [
+          if (existing != null)
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, 'delete'),
+                child: const Text('Delete',
+                    style: TextStyle(color: Color(0xFFE63946)))),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size(90, 48)),
+            onPressed: () => Navigator.pop(ctx, 'save'),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (action == null) return;
+    final list = [..._indexEntries.value];
+    if (action == 'delete' && existing != null) {
+      list.remove(existing);
+    } else {
+      final title = ctrl.text.trim();
+      if (title.isEmpty) return;
+      if (existing != null) {
+        existing.title = title;
+        existing.source = TocSource.manual;
+      } else {
+        list.add(TocIndexEntry(title, page, source: TocSource.manual));
+      }
+    }
+    _publishIndex(list, _indexProgress.value);
+    await _saveIndexCache(_pageCount, _indexDone);
+  }
+
+  void _startIndexBuild() {
+    final gen = ++_indexGen;
+    final bytes = _bytes;
+    if (bytes == null || _pageCount == 0) return;
+    final outline = [
+      for (final e in _toc)
+        if (e.page >= 0)
+          TocIndexEntry(e.title, e.page,
+              level: e.level, source: TocSource.outline),
+    ];
+    _indexDone = false;
+    _publishIndex(outline, 0);
+    Future<void>.delayed(const Duration(milliseconds: 700), () async {
+      if (!mounted || gen != _indexGen) return;
+      _indexKey =
+          tocCacheKey(_name, bytes.length, _pageCount, bytes);
+      final cached = await loadTocCache(_indexKey);
+      if (!mounted || gen != _indexGen) return;
+      var entries = <TocIndexEntry>[...outline];
+      var startPage = 0;
+      if (cached != null && cached.entries.isNotEmpty) {
+        // Cached index shows instantly; manual edits survive rebuilds.
+        entries = mergeTocEntries([...cached.entries, ...outline]);
+        _publishIndex(entries, cached.done ? 1 : 0.05);
+        if (cached.done) {
+          _indexDone = true;
+          return;
+        }
+        startPage = cached.nextPage.clamp(0, _pageCount);
+      }
+      // A real outline (like a proper book) is already the index.
+      if (outline.length >= 3) {
+        _indexDone = true;
+        _publishIndex(entries, 1);
+        await _saveIndexCache(_pageCount, true);
+        return;
+      }
+      // 1) Printed index pages near the front.
+      var printed = <TocIndexEntry>[];
+      final frontPages = math.min(_pageCount, 15);
+      for (var i = 0; i < frontPages; i++) {
+        if (!mounted || gen != _indexGen) return;
+        var lines = _tocLinesForPage(i);
+        if (lines.length < 3) lines = await _ocrLinesForPage(i);
+        if (isContentsPage(lines)) {
+          printed.addAll(parsePrintedIndexPage(lines, i + 1, _pageCount));
+        }
+        await Future<void>.delayed(Duration.zero);
+      }
+      if (printed.length >= 3) {
+        entries = mergeTocEntries([...entries, ...printed]);
+        _publishIndex(entries, 0.15);
+      }
+      // 2) Headings page by page; OCR only where no embedded text.
+      //    Chunked + throttled publishes = smooth scrolling throughout.
+      var lastPublish = DateTime.now();
+      for (var i = startPage; i < _pageCount; i++) {
+        if (!mounted || gen != _indexGen) return;
+        var lines = _tocLinesForPage(i);
+        var fromOcr = false;
+        final embeddedChars =
+            lines.fold<int>(0, (a, l) => a + l.text.length);
+        if (embeddedChars < 40) {
+          // Scanned / handwritten-notes page: offline OCR.
+          // Very long books: OCR every page would drain battery, so
+          // beyond 250 pages sample chapter-start candidates.
+          if (_pageCount <= 250 || i < 30 || i % 5 == 0) {
+            lines = await _ocrLinesForPage(i);
+            fromOcr = true;
+          } else {
+            lines = const [];
+          }
+        }
+        if (lines.isNotEmpty) {
+          final sizes = [
+            for (final l in lines)
+              if (l.fontSize > 0) l.fontSize
+          ]..sort();
+          final body = sizes.isEmpty ? 0.0 : sizes[sizes.length ~/ 2];
+          // Best heading candidate on this page only (index stays clean).
+          TocIndexEntry? best;
+          var bestScore = 0;
+          for (final line in lines.take(14)) {
+            final hit = headingScore(line, body);
+            if (hit != null && hit.score > bestScore) {
+              bestScore = hit.score;
+              best = TocIndexEntry(line.text.trim(), i,
+                  level: hit.level,
+                  source: fromOcr ? TocSource.ocr : TocSource.heading);
+            }
+          }
+          if (best != null) entries.add(best);
+        }
+        final now = DateTime.now();
+        if (now.difference(lastPublish).inMilliseconds > 600) {
+          lastPublish = now;
+          _publishIndex(entries, 0.15 + 0.85 * (i + 1) / _pageCount);
+          await _saveIndexCache(i + 1, false);
+        }
+        // Yield every page; extra pause after OCR so scroll stays smooth.
+        await Future<void>.delayed(
+            Duration(milliseconds: fromOcr ? 60 : 4));
+      }
+      if (!mounted || gen != _indexGen) return;
+      _indexDone = true;
+      _publishIndex(entries, 1);
+      await _saveIndexCache(_pageCount, true);
+    });
   }
 
   // ----- text extraction (lazy, per original page) -----
@@ -3907,60 +4181,108 @@ class _ReaderScreenState extends State<ReaderScreen> {
                         ),
                       ),
                     ),
-                    // Contents
-                    _toc.isEmpty
-                        ? ListView.builder(
-                            itemCount: _pageCount,
-                            itemBuilder: (ctx, i) {
-                              final text = _textCache[_pages[i].orig];
-                              final heading = (text ?? '')
-                                  .split('\n')
-                                  .map((s) => s.trim())
-                                  .firstWhere((s) => s.length > 3,
-                                      orElse: () => '');
-                              return ListTile(
-                                leading: CircleAvatar(
-                                  radius: 16,
-                                  backgroundColor: const Color(0xFFEAF2FF),
-                                  child: Text('${i + 1}',
-                                      style: const TextStyle(
-                                          fontSize: 12, color: kPrimary)),
-                                ),
-                                title: Text(
-                                  heading.isEmpty
-                                      ? 'Page ${i + 1}'
-                                      : heading,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                onTap: () {
-                                  Navigator.pop(ctx);
-                                  _jumpTo(i);
-                                },
-                              );
-                            },
-                          )
-                        : ListView(
-                            children: [
-                              for (final e in _toc)
-                                ListTile(
-                                  contentPadding: EdgeInsets.only(
-                                      left: 16.0 + e.level * 18, right: 16),
-                                  leading: const Icon(Icons.bookmark_border,
-                                      color: kPrimary),
-                                  title: Text(e.title),
-                                  trailing: e.page >= 0
-                                      ? Text('${e.page + 1}')
-                                      : null,
-                                  onTap: e.page < 0
-                                      ? null
-                                      : () {
-                                          Navigator.pop(context);
-                                          _jumpTo(e.page);
-                                        },
-                                ),
-                            ],
-                          ),
+                    // Contents: offline index (outline / printed /
+                    // headings / OCR), progressive + manual edit.
+                    ValueListenableBuilder<List<TocIndexEntry>>(
+                      valueListenable: _indexEntries,
+                      builder: (ctx, entries, _) {
+                        return Column(
+                          children: [
+                            ValueListenableBuilder<double>(
+                              valueListenable: _indexProgress,
+                              builder: (ctx, prog, _) => prog >= 1
+                                  ? const SizedBox.shrink()
+                                  : Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                          16, 10, 16, 2),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                              'Index ban raha hai… ${(prog * 100).round()}% (offline)',
+                                              style: const TextStyle(
+                                                  color: kMuted,
+                                                  fontSize: 12.5)),
+                                          const SizedBox(height: 6),
+                                          LinearProgressIndicator(
+                                              value: prog == 0 ? null : prog,
+                                              color: kPrimary,
+                                              backgroundColor:
+                                                  const Color(0xFFEAF2FF)),
+                                        ],
+                                      ),
+                                    ),
+                            ),
+                            ListTile(
+                              dense: true,
+                              leading: const Icon(Icons.add_circle_outline,
+                                  color: kPrimary),
+                              title: Text(
+                                  'Add current page (${_current + 1}) to Contents'),
+                              onTap: () => _editIndexEntry(),
+                            ),
+                            Expanded(
+                              child: entries.isEmpty
+                                  ? const Center(
+                                      child: Padding(
+                                        padding: EdgeInsets.all(20),
+                                        child: Text(
+                                          'Index taiyaar ho raha hai…\n'
+                                          'Chapter / unit headings yahan '
+                                          'apne aap aayenge. Long-press karke '
+                                          'naam badal sakte ho.',
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                              color: kMuted, height: 1.45),
+                                        ),
+                                      ),
+                                    )
+                                  : ListView.builder(
+                                      itemCount: entries.length,
+                                      itemBuilder: (ctx, i) {
+                                        final e = entries[i];
+                                        final active = e.page <= _current &&
+                                            (i + 1 >= entries.length ||
+                                                entries[i + 1].page >
+                                                    _current);
+                                        return ListTile(
+                                          contentPadding: EdgeInsets.only(
+                                              left: 16.0 + e.level * 18,
+                                              right: 16),
+                                          tileColor: active
+                                              ? const Color(0xFFEAF2FF)
+                                              : null,
+                                          leading: Icon(
+                                              e.level == 0
+                                                  ? Icons.menu_book
+                                                  : Icons.bookmark_border,
+                                              color: kPrimary),
+                                          title: Text(e.title,
+                                              style: TextStyle(
+                                                  fontWeight: active
+                                                      ? FontWeight.w800
+                                                      : FontWeight.normal,
+                                                  fontFamilyFallback: const [
+                                                    'NotoSansDevanagari'
+                                                  ])),
+                                          trailing: Text('${e.page + 1}',
+                                              style: const TextStyle(
+                                                  color: kMuted)),
+                                          onTap: () {
+                                            Navigator.pop(ctx);
+                                            _jumpTo(e.page);
+                                          },
+                                          onLongPress: () =>
+                                              _editIndexEntry(e),
+                                        );
+                                      },
+                                    ),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
                     // Tagged bookmarks
                     _bookmarks.isEmpty
                         ? const Center(
