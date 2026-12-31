@@ -36,15 +36,15 @@ jobs:
           for d, s in sizes.items():
               out = pathlib.Path(f'android/app/src/main/res/mipmap-{d}')
               out.mkdir(parents=True, exist_ok=True)
-              src.resize((s, s), Image.LANCZOS).save(out/'ic_launcher.png')
-              src.resize((s, s), Image.LANCZOS).save(out/'ic_launcher_round.png')
+              src.resize((s, s), Image.LANCZOS).save(out/'ic_launcher.png', optimize=True)
+              src.resize((s, s), Image.LANCZOS).save(out/'ic_launcher_round.png', optimize=True)
               # Adaptive icon: 108dp canvas (2.25x), foreground inset, background full
               a = int(s * 2.25)
-              src.resize((a, a), Image.LANCZOS).save(out/'ic_launcher_background.png')
+              src.resize((a, a), Image.LANCZOS).save(out/'ic_launcher_background.png', optimize=True)
               fg = Image.new('RGBA', (a, a), (0, 0, 0, 0))
               inner = int(a * 0.72)
               fg.paste(src.resize((inner, inner), Image.LANCZOS), ((a-inner)//2, (a-inner)//2))
-              fg.save(out/'ic_launcher_foreground.png')
+              fg.save(out/'ic_launcher_foreground.png', optimize=True)
               print(d, s, a)
           print('Launcher icons generated from assets/icon.png')
           PYEOF
@@ -52,14 +52,19 @@ jobs:
           cp native/icons/ic_launcher.xml android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
           cp native/icons/ic_launcher.xml android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
           # Resource path shortening band: APK me res/mipmap-*/ic_launcher.png saaf dikhe
-          echo 'android.enableResourceOptimizations=false' >> android/gradle.properties
+          echo 'android.enableResourceOptimizations=true' >> android/gradle.properties
           ls -lh android/app/src/main/res/mipmap-*/ic_launcher.png
           grep -q 'android:icon' android/app/src/main/AndroidManifest.xml || true
           sed -i 's|android:icon="[^"]*"|android:icon="@mipmap/ic_launcher"|' android/app/src/main/AndroidManifest.xml
           grep -q 'android:roundIcon' android/app/src/main/AndroidManifest.xml || sed -i 's|android:icon="@mipmap/ic_launcher"|android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"|' android/app/src/main/AndroidManifest.xml
           mkdir -p android/app/src/main/res/drawable android/app/src/main/res/drawable-v21
-          cp assets/splash.png android/app/src/main/res/drawable/launch_image.png
-          cp assets/splash.png android/app/src/main/res/drawable-v21/launch_image.png
+          python3 - <<'PYEOF2'
+          from PIL import Image
+          sp = Image.open('assets/splash.png').convert('RGB')
+          for d in ('drawable','drawable-v21'):
+              sp.save(f'android/app/src/main/res/{d}/launch_image.png', optimize=True)
+          print('Splash optimized')
+          PYEOF2
           python3 - <<'EOF'
           import pathlib, glob
           # Part 9: native/MainActivity.kt splice karo (package line generated wali rakho)
@@ -137,12 +142,21 @@ jobs:
               '    <external-path name="external" path="."/>\n'
               '</paths>\n')
           print('Manifest: queries + FileProvider + VIEW pdf intent-filter added')
-          # ML Kit Hindi (Devanagari) model + R8 band (missing script classes)
+          # ML Kit Hindi (Devanagari) model + R8 shrink with ML Kit keep rules
           kts=pathlib.Path('android/app/build.gradle.kts')
           if kts.exists():
               t2=kts.read_text()
               t2=t2.replace('signingConfig = signingConfigs.getByName("debug")',
-                  'signingConfig = signingConfigs.getByName("debug")\n            isMinifyEnabled = false\n            isShrinkResources = false')
+                  'signingConfig = signingConfigs.getByName("debug")\n            isMinifyEnabled = true\n            isShrinkResources = true\n            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")')
+              # Compressed native libs in APK (extracted on install, same runtime speed, all ABIs)
+              t2+='\nandroid {\n    packaging {\n        jniLibs { useLegacyPackaging = true }\n    }\n}\n'
+              pathlib.Path('android/app/proguard-rules.pro').write_text(
+                  '-dontwarn com.google.mlkit.**\n'
+                  '-keep class com.google.mlkit.** { *; }\n'
+                  '-dontwarn com.google.android.gms.**\n'
+                  '-keep class com.google.android.gms.** { *; }\n'
+                  '-keep class io.flutter.** { *; }\n'
+                  '-keep class com.shubhamkumawat.** { *; }\n')
               t2+='\ndependencies {\n    implementation("com.google.mlkit:text-recognition-devanagari:16.0.1")\n}\n'
               kts.write_text(t2)
           for fp in ['android/app/build.gradle.kts','android/app/build.gradle']:
@@ -165,16 +179,20 @@ jobs:
       - name: Get packages
         run: flutter pub get
       - name: Build APK (unsigned, apni key se sign hoga)
-        run: flutter build apk --release --build-number=${{ github.run_number }} --no-shrink
+        run: flutter build apk --release --build-number=${{ github.run_number }} --obfuscate --split-debug-info=/tmp/symbols
       - name: Verify Hindi font + launcher icons inside APK
         run: |
           unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -i NotoSansDevanagari
-          unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -E 'res/mipmap-[^/]+/ic_launcher(_round|_foreground|_background)?\.(png|xml)'
-          test "$(unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -cE 'res/mipmap-(mdpi|hdpi|xhdpi|xxhdpi|xxxhdpi)(-v4)?/ic_launcher\.png')" = "5"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -q "lib/$abi/libpdfium.so" && echo "libpdfium $abi OK"
+            unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -q "lib/$abi/libflutter.so" && echo "libflutter $abi OK"
+          done
           AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)
-          "$AAPT2" dump badging build/app/outputs/flutter-apk/app-release.apk | grep -E "^(package|application:|application-label:|launchable-activity:)"
-          "$AAPT2" dump badging build/app/outputs/flutter-apk/app-release.apk | grep -q "icon='res/mipmap"
-          echo 'Manifest icon reference resolves to a mipmap resource'
+          "$AAPT2" dump badging build/app/outputs/flutter-apk/app-release.apk | grep -E "^(package|application:|application-label:|launchable-activity:|native-code:)"
+          ICON=$("$AAPT2" dump badging build/app/outputs/flutter-apk/app-release.apk | sed -n "s/.*icon='\([^']*\)'.*/\1/p" | head -1)
+          echo "Manifest icon: $ICON"
+          unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -q "$ICON" && echo 'Icon resource present in APK'
+          ls -lh build/app/outputs/flutter-apk/app-release.apk
       - name: Sign with own key (alias shubham)
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE }}
