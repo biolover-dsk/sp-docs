@@ -515,6 +515,7 @@ class _TextItem {
   double size;
   Color color;
   bool bold;
+  bool italic;
   String family;
   bool highlight;
   double opacity;
@@ -527,6 +528,7 @@ class _TextItem {
     this.size = 18,
     this.color = const Color(0xFF066CFF),
     this.bold = true,
+    this.italic = false,
     this.family = 'Helvetica',
     this.highlight = false,
     this.opacity = 1,
@@ -534,7 +536,7 @@ class _TextItem {
   });
   Map<String, dynamic> toJson() => {
         't': text, 'x': x, 'y': y, 'p': page, 's': size,
-        'c': color.toARGB32(), 'b': bold, 'f': family,
+        'c': color.toARGB32(), 'b': bold, 'i': italic, 'f': family,
         'h': highlight, 'o': opacity, 'a': allPages,
       };
   factory _TextItem.fromJson(Map<String, dynamic> j) => _TextItem(
@@ -545,6 +547,7 @@ class _TextItem {
         size: (j['s'] as num).toDouble(),
         color: Color(j['c'] as int),
         bold: j['b'] == true,
+        italic: j['i'] == true,
         family: j['f'] ?? 'Helvetica',
         highlight: j['h'] == true,
         opacity: (j['o'] as num).toDouble(),
@@ -656,7 +659,7 @@ class _ProAddTextState extends _ProPdfState<ProAddText> {
           final y = it.y * size.height;
           g.save();
           g.setTransparency(it.opacity.clamp(0.05, 1.0));
-          final font = _font(it.family, it.size, bold: it.bold);
+          final font = _font(it.family, it.size, bold: it.bold, italic: it.italic);
           final textSize = font.measureString(it.text);
           if (it.highlight) {
             g.drawRectangle(
@@ -2052,6 +2055,15 @@ class _ProEditTextState extends _ProPdfState<ProEditText> {
             onChanged: (v) {
               pushHistory();
               setState(() => sel.bold = v);
+            },
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Italic'),
+            value: sel.italic,
+            onChanged: (v) {
+              pushHistory();
+              setState(() => sel.italic = v);
             },
           ),
           OutlinedButton.icon(
