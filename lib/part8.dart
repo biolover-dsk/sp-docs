@@ -1108,92 +1108,24 @@ class PrivateFolderTool extends StatefulWidget {
 
 class _PrivateFolderToolState extends State<PrivateFolderTool> {
   List<File> files = [];
-  // System lock: phone ka fingerprint / PIN / pattern (local_auth,
-  // biometricOnly false = PIN fallback bhi chalega).
+  // Sirf PIN lock — phone fingerprint / system PIN / pattern nahi.
+  // User apna 4-digit PIN + hint set karta hai; developer PIN
+  // (pin_lock.dart me hash) hamesha additional key ki tarah kholega.
   bool _lockOn = true;
-  bool _unlocked = false;
   bool _checking = true;
   bool _customPinSet = false;
+  String _pinHint = '';
+  // 'setup' = naya PIN banao, 'locked' = PIN dalo, 'open' = andar.
+  String _mode = 'locked';
+  bool _setupForLockOn = false;
+  final _pinEntry = TextEditingController();
+  String? _pinError;
 
-  Future<bool> _auth(String reason) async {
-    try {
-      final auth = LocalAuthentication();
-      final supported = await auth.isDeviceSupported();
-      if (!supported) return false; // PIN se khul jayega
-      return await auth.authenticate(
-        localizedReason: reason,
-        options: const AuthenticationOptions(
-            stickyAuth: true, biometricOnly: false),
-      );
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// PIN unlock: default developer PIN (additional key) ya user ka
-  /// khud set kiya hua 4-digit PIN — dono chalenge jab lock ON ho.
-  Future<bool> _pinUnlock() async {
-    final pin = await showPinDialog(context,
-        title: 'Private folder PIN',
-        subtitle: 'Apna 4-digit PIN dalo');
-    if (pin == null || !mounted) return false;
-    if (isPrivateDefaultPin(pin)) return true;
-    try {
-      final p = await SharedPreferences.getInstance();
-      final saved = p.getString('private_custom_pin_hash');
-      if (saved != null && saved == hashPin(pin)) return true;
-    } catch (_) {}
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Galat PIN')));
-    }
-    return false;
-  }
-
-  /// Fingerprint/system lock ya PIN — jo bhi sahi ho.
-  Future<bool> _authorize(String reason) async {
-    if (await _auth(reason)) return true;
-    if (!mounted) return false;
-    return _pinUnlock();
-  }
-
-  Future<void> _setCustomPin() async {
-    final pin = await showPinDialog(context,
-        title: _customPinSet ? 'Change your PIN' : 'Set your PIN',
-        subtitle: 'Apna naya 4-digit PIN chuno',
-        confirmLabel: 'Next');
-    if (pin == null || !mounted) return;
-    final again = await showPinDialog(context,
-        title: 'PIN dobara dalo',
-        subtitle: 'Confirm karne ke liye wahi PIN phir dalo',
-        confirmLabel: 'Save PIN');
-    if (again == null || !mounted) return;
-    if (again != pin) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Dono PIN alag hain — phir try karo')));
-      return;
-    }
-    try {
-      final p = await SharedPreferences.getInstance();
-      await p.setString('private_custom_pin_hash', hashPin(pin));
-    } catch (_) {}
-    if (mounted) {
-      setState(() => _customPinSet = true);
-      showActionFeedback(context, FeedbackKind.lock,
-          message: 'Tumhara PIN set ho gaya', big: false);
-    }
-  }
-
-  Future<void> _removeCustomPin() async {
-    try {
-      final p = await SharedPreferences.getInstance();
-      await p.remove('private_custom_pin_hash');
-    } catch (_) {}
-    if (mounted) {
-      setState(() => _customPinSet = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Apna PIN hata diya')));
-    }
+  @override
+  void dispose() {
+    _pinEntry.dispose();
+    _setSecure(false);
+    super.dispose();
   }
 
   Future<void> _initLock() async {
@@ -1201,33 +1133,156 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
       final p = await SharedPreferences.getInstance();
       _lockOn = p.getBool('private_lock_on') ?? true;
       _customPinSet = p.getString('private_custom_pin_hash') != null;
+      _pinHint = p.getString('private_pin_hint') ?? '';
     } catch (_) {}
-    if (!_lockOn) {
-      if (mounted) setState(() { _unlocked = true; _checking = false; });
-      return;
-    }
-    final ok = await _auth('Private folder kholne ke liye fingerprint / PIN');
-    if (mounted) {
-      setState(() { _unlocked = ok; _checking = false; });
-      if (ok) showActionFeedback(context, FeedbackKind.unlock, big: false);
+    if (!mounted) return;
+    setState(() {
+      _checking = false;
+      // Lock ON par PIN set nahi hai to pehle PIN banao
+      // (new PIN -> confirm PIN -> hint -> Done).
+      _mode = !_lockOn
+          ? 'open'
+          : (_customPinSet ? 'locked' : 'setup');
+    });
+  }
+
+  Future<bool> _pinMatches(String pin) async {
+    if (isPrivateDefaultPin(pin)) return true; // developer PIN
+    try {
+      final p = await SharedPreferences.getInstance();
+      final saved = p.getString('private_custom_pin_hash');
+      return saved != null && saved == hashPin(pin);
+    } catch (_) {
+      return false;
     }
   }
 
+  Future<void> _tryUnlock() async {
+    final pin = _pinEntry.text.trim();
+    if (pin.length != 4) {
+      setState(() => _pinError = '4 digit ka PIN dalo');
+      return;
+    }
+    if (await _pinMatches(pin)) {
+      _pinEntry.clear();
+      if (!mounted) return;
+      setState(() { _mode = 'open'; _pinError = null; });
+      showActionFeedback(context, FeedbackKind.unlock, big: false);
+    } else if (mounted) {
+      setState(() => _pinError = 'Galat PIN');
+    }
+  }
+
+  /// Forgot PIN: warning ke baad andar ki saari files delete,
+  /// PIN reset, phir naya PIN banana padega.
+  Future<void> _forgotPin() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        title: const Row(children: [
+          Icon(Icons.warning_amber_rounded, color: Color(0xFFE63946)),
+          SizedBox(width: 8),
+          Expanded(child: Text('PIN reset warning')),
+        ]),
+        content: const Text(
+            'PIN reset karne par Private Folder ke andar ki saari files '
+            'hamesha ke liye delete ho jayengi. Ye wapas nahi aayengi.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFFE63946)),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('OK, reset karo'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      final d = await _dir();
+      await for (final e in d.list()) {
+        if (e is File) await e.delete();
+      }
+      final p = await SharedPreferences.getInstance();
+      await p.remove('private_custom_pin_hash');
+      await p.remove('private_pin_hint');
+    } catch (_) {}
+    _pinEntry.clear();
+    await _load();
+    if (!mounted) return;
+    setState(() {
+      _customPinSet = false;
+      _pinHint = '';
+      _pinError = null;
+      _mode = 'setup';
+    });
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('PIN reset ho gaya — ab naya PIN banao')));
+  }
+
+  /// Setup screen se Done: PIN + hint save, folder khul jayega.
+  Future<void> _saveNewPin(String pin, String hint) async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString('private_custom_pin_hash', hashPin(pin));
+      await p.setString('private_pin_hint', hint.trim());
+      if (_setupForLockOn) await p.setBool('private_lock_on', true);
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _customPinSet = true;
+      _pinHint = hint.trim();
+      if (_setupForLockOn) _lockOn = true;
+      _setupForLockOn = false;
+      _mode = 'open';
+    });
+    showActionFeedback(context, FeedbackKind.lock,
+        message: 'PIN set ho gaya', big: false);
+  }
+
   Future<void> _setLock(bool on) async {
-    if (!on && !await _authorize('Lock band karne ke liye fingerprint / PIN')) {
+    if (on) {
+      if (!_customPinSet) {
+        // Lock ON karne se pehle PIN banana padega.
+        setState(() { _setupForLockOn = true; _mode = 'setup'; });
+        return;
+      }
+      try {
+        final p = await SharedPreferences.getInstance();
+        await p.setBool('private_lock_on', true);
+      } catch (_) {}
+      if (mounted) {
+        setState(() => _lockOn = true);
+        showActionFeedback(context, FeedbackKind.lock,
+            message: 'Private folder lock ON — PIN lagega', big: false);
+      }
+      return;
+    }
+    // Lock band karne ke liye PIN dalna padega (apna ya developer).
+    final pin = await showPinDialog(context,
+        title: 'Lock band karo',
+        subtitle: 'Apna 4-digit PIN dalo',
+        confirmLabel: 'Lock OFF');
+    if (pin == null || !mounted) return;
+    if (!await _pinMatches(pin)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Galat PIN — lock band nahi hua')));
+      }
       return;
     }
     try {
       final p = await SharedPreferences.getInstance();
-      await p.setBool('private_lock_on', on);
+      await p.setBool('private_lock_on', false);
     } catch (_) {}
     if (mounted) {
-      setState(() { _lockOn = on; _unlocked = true; });
-      showActionFeedback(context, FeedbackKind.lock,
-          message: on
-              ? 'Private folder lock ON — fingerprint / PIN lagega'
-              : 'Private folder lock OFF',
-          big: false);
+      setState(() { _lockOn = false; _mode = 'open'; });
+      showActionFeedback(context, FeedbackKind.unlock,
+          message: 'Private folder lock OFF', big: false);
     }
   }
 
@@ -1244,12 +1299,6 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
     _setSecure(true); // screenshot/recording band, sirf yahan
     _load();
     _initLock();
-  }
-
-  @override
-  void dispose() {
-    _setSecure(false);
-    super.dispose();
   }
 
   Future<void> _setSecure(bool on) async {
@@ -1370,49 +1419,111 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
         body: const Center(child: CircularProgressIndicator()),
       );
     }
-    if (!_unlocked) {
+    if (_mode == 'setup') {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Private folder')),
+        body: PastelBackground(
+          child: _PinSetupForm(
+            title: _customPinSet ? 'New PIN banao' : 'PIN set karo',
+            onDone: _saveNewPin,
+            onCancel: _customPinSet || !_lockOn
+                ? () => setState(() {
+                      _setupForLockOn = false;
+                      _mode = 'open';
+                    })
+                : null,
+          ),
+        ),
+      );
+    }
+    if (_mode == 'locked') {
       return Scaffold(
         appBar: AppBar(title: const Text('Private folder')),
         body: PastelBackground(
           child: Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.lock, size: 72, color: kPrimary),
-                const SizedBox(height: 14),
-                const Text('Private folder locked',
-                    style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w800,
-                        color: kInk)),
-                const SizedBox(height: 18),
-                FilledButton.icon(
-                  onPressed: () async {
-                    final ok = await _auth(
-                        'Private folder kholne ke liye fingerprint / PIN');
-                    if (mounted && ok) {
-                      setState(() => _unlocked = true);
-                      showActionFeedback(context, FeedbackKind.unlock,
-                          big: false);
-                    }
-                  },
-                  icon: const Icon(Icons.fingerprint),
-                  label: const Text('Unlock — fingerprint / PIN'),
-                ),
-                const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  onPressed: () async {
-                    final ok = await _pinUnlock();
-                    if (mounted && ok) {
-                      setState(() => _unlocked = true);
-                      showActionFeedback(context, FeedbackKind.unlock,
-                          big: false);
-                    }
-                  },
-                  icon: const Icon(Icons.pin),
-                  label: const Text('PIN se kholo'),
-                ),
-              ],
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.lock, size: 72, color: kPrimary),
+                  const SizedBox(height: 14),
+                  const Text('Private folder locked',
+                      style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
+                          color: kInk)),
+                  if (_pinHint.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: kPrimary.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        const Icon(Icons.lightbulb_outline,
+                            size: 18, color: kPrimary),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text('PIN hint: $_pinHint',
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w700, color: kInk)),
+                        ),
+                      ]),
+                    ),
+                  ],
+                  const SizedBox(height: 18),
+                  SizedBox(
+                    width: 220,
+                    child: TextField(
+                      controller: _pinEntry,
+                      autofocus: true,
+                      obscureText: true,
+                      keyboardType: TextInputType.number,
+                      textAlign: TextAlign.center,
+                      maxLength: 4,
+                      style: const TextStyle(
+                          fontSize: 28,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 12),
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly
+                      ],
+                      decoration: InputDecoration(
+                        hintText: '••••',
+                        counterText: '',
+                        errorText: _pinError,
+                        filled: true,
+                        fillColor: Colors.white,
+                        border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(16)),
+                      ),
+                      onChanged: (v) {
+                        if (_pinError != null) {
+                          setState(() => _pinError = null);
+                        }
+                        if (v.length == 4) _tryUnlock();
+                      },
+                      onSubmitted: (_) => _tryUnlock(),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                        minimumSize: const Size(220, 50)),
+                    onPressed: _tryUnlock,
+                    icon: const Icon(Icons.lock_open),
+                    label: const Text('Unlock'),
+                  ),
+                  const SizedBox(height: 6),
+                  TextButton(
+                    onPressed: _forgotPin,
+                    child: const Text('Forgot PIN?'),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -1426,12 +1537,12 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
           children: [
             Card(
               child: SwitchListTile(
-                secondary: const Icon(Icons.fingerprint, color: kPrimary),
+                secondary: const Icon(Icons.pin, color: kPrimary),
                 title: const Text('Private folder lock',
                     style: TextStyle(
                         fontWeight: FontWeight.w700, color: kInk)),
                 subtitle: const Text(
-                    'Phone ka fingerprint / PIN / pattern lagega kholne me'),
+                    'Sirf PIN lagega kholne me — fingerprint nahi'),
                 value: _lockOn,
                 onChanged: _setLock,
               ),
@@ -1439,20 +1550,27 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
             Card(
               child: ListTile(
                 leading: const Icon(Icons.pin, color: kPrimary),
-                title: Text(_customPinSet ? 'Change your PIN' : 'Set your PIN',
+                title: Text(_customPinSet ? 'Change PIN' : 'Set PIN',
                     style: const TextStyle(
                         fontWeight: FontWeight.w700, color: kInk)),
                 subtitle: Text(_customPinSet
-                    ? 'Tumhara 4-digit PIN set hai — usi se folder khulega'
+                    ? 'Naya PIN, confirm PIN aur hint badlo'
                     : 'Apna 4-digit PIN banao, usi se folder khulega'),
-                trailing: _customPinSet
-                    ? IconButton(
-                        tooltip: 'Remove my PIN',
-                        icon: const Icon(Icons.delete_outline,
-                            color: Color(0xFFE63946)),
-                        onPressed: _removeCustomPin)
-                    : const Icon(Icons.chevron_right),
-                onTap: _setCustomPin,
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => setState(() => _mode = 'setup'),
+              ),
+            ),
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.restart_alt,
+                    color: Color(0xFFE63946)),
+                title: const Text('Reset PIN',
+                    style: TextStyle(
+                        fontWeight: FontWeight.w700, color: kInk)),
+                subtitle: const Text(
+                    'Purana PIN hata kar naya PIN banao (files rahengi)'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => setState(() => _mode = 'setup'),
               ),
             ),
             Card(
@@ -1507,6 +1625,130 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
               ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+
+/// PIN setup form: New PIN -> Confirm PIN -> PIN hint -> Done.
+class _PinSetupForm extends StatefulWidget {
+  final String title;
+  final void Function(String pin, String hint) onDone;
+  final VoidCallback? onCancel;
+  const _PinSetupForm(
+      {required this.title, required this.onDone, this.onCancel});
+  @override
+  State<_PinSetupForm> createState() => _PinSetupFormState();
+}
+
+class _PinSetupFormState extends State<_PinSetupForm> {
+  final _newPin = TextEditingController();
+  final _confirmPin = TextEditingController();
+  final _hint = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _newPin.dispose();
+    _confirmPin.dispose();
+    _hint.dispose();
+    super.dispose();
+  }
+
+  void _done() {
+    final pin = _newPin.text.trim();
+    if (pin.length != 4) {
+      setState(() => _error = 'New PIN 4 digit ka hona chahiye');
+      return;
+    }
+    if (_confirmPin.text.trim() != pin) {
+      setState(() => _error = 'Confirm PIN alag hai — dono ek jaise dalo');
+      return;
+    }
+    widget.onDone(pin, _hint.text);
+  }
+
+  Widget _pinField(TextEditingController c, String label, bool first) {
+    return TextField(
+      controller: c,
+      autofocus: first,
+      obscureText: true,
+      keyboardType: TextInputType.number,
+      textAlign: TextAlign.center,
+      maxLength: 4,
+      style: const TextStyle(
+          fontSize: 26, fontWeight: FontWeight.w800, letterSpacing: 10),
+      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+      decoration: InputDecoration(
+        labelText: label,
+        hintText: '••••',
+        counterText: '',
+        filled: true,
+        fillColor: Colors.white,
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
+      ),
+      onChanged: (_) {
+        if (_error != null) setState(() => _error = null);
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Icon(Icons.pin, size: 64, color: kPrimary),
+          const SizedBox(height: 12),
+          Text(widget.title,
+              style: const TextStyle(
+                  fontSize: 20, fontWeight: FontWeight.w800, color: kInk)),
+          const SizedBox(height: 6),
+          const Text('Apna 4-digit PIN banao — folder isi se khulega',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: kMuted)),
+          const SizedBox(height: 18),
+          SizedBox(width: 260, child: _pinField(_newPin, 'New PIN', true)),
+          const SizedBox(height: 12),
+          SizedBox(
+              width: 260, child: _pinField(_confirmPin, 'Confirm PIN', false)),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: 260,
+            child: TextField(
+              controller: _hint,
+              maxLength: 60,
+              decoration: InputDecoration(
+                labelText: 'PIN hint',
+                hintText: 'Jaise: meri bike ka number',
+                counterText: '',
+                prefixIcon: const Icon(Icons.lightbulb_outline),
+                filled: true,
+                fillColor: Colors.white,
+                border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(16)),
+              ),
+            ),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 10),
+            Text(_error!,
+                style: const TextStyle(
+                    color: Color(0xFFE63946), fontWeight: FontWeight.w700)),
+          ],
+          const SizedBox(height: 18),
+          FilledButton.icon(
+            style:
+                FilledButton.styleFrom(minimumSize: const Size(260, 52)),
+            onPressed: _done,
+            icon: const Icon(Icons.check),
+            label: const Text('Done'),
+          ),
+          if (widget.onCancel != null)
+            TextButton(onPressed: widget.onCancel, child: const Text('Cancel')),
+        ]),
       ),
     );
   }

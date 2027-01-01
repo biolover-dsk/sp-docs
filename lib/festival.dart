@@ -253,7 +253,12 @@ class _LiveThemePainter extends CustomPainter{
 void _motif(Canvas c,Festival f,double x,double y,double r,Color col,double t,int i){
   final p=Paint()..color=col.withValues(alpha:0.55);
   switch(f.kind){
-    case FestivalKind.newYear: case FestivalKind.children:
+    case FestivalKind.newYear: // confetti sparkle, balloon animation nahi
+      c.save();c.translate(x,y);c.rotate(t*6+i);
+      c.drawRect(Rect.fromCenter(center:Offset.zero,width:r*1.5,height:r*0.7),p);
+      c.restore();
+      c.drawCircle(Offset(x+r,y-r),r*0.32,Paint()..color=Colors.amber.withValues(alpha:0.85)); break;
+    case FestivalKind.children:
       _drawBalloon(c,x,y,r+5,col.withValues(alpha:0.8)); break;
     case FestivalKind.makar: // kite
       final path=Path()..moveTo(x,y-r*1.4)..lineTo(x+r,y)..lineTo(x,y+r*1.6)..lineTo(x-r,y)..close();
@@ -436,8 +441,9 @@ class _ParticlePainter extends CustomPainter{
       final p=Paint()..color=col;
       if(f.kind==FestivalKind.makar){ // kite diamond
         final path=Path()..moveTo(x,y-9)..lineTo(x+7,y)..lineTo(x,y+11)..lineTo(x-7,y)..close();c.drawPath(path,p);
-      }else if(f.kind==FestivalKind.newYear){ // balloons
-        _drawBalloon(c,x,y,9+i%3*2.0,col);
+      }else if(f.kind==FestivalKind.newYear){ // confetti, balloons nahi
+        c.save();c.translate(x,y);c.rotate(t*6+i);c.drawRect(const Rect.fromLTWH(-5,-2,10,4),p);c.restore();
+        c.drawCircle(Offset(x,y-8),2.2,Paint()..color=Colors.amber.withValues(alpha:0.5));
       }else if(f.kind==FestivalKind.diwali){ // firework sparks
         c.drawCircle(Offset(x,y),2.5,p);c.drawLine(Offset(x,y),Offset(x+8,y-8),p..strokeWidth=1.4);
       }else if(f.primary==const Color(0xFFE11D48)||f.kind==FestivalKind.hug||f.kind==FestivalKind.kiss){
