@@ -184,17 +184,12 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ),
             const SizedBox(height: 14),
-            // Settings ke sabse neeche: App Manual (locked read-only,
-            // alag viewer me khulta hai, main reader me nahi).
+            // Settings ke sabse neeche: sirf App Manual.
             Card(
               child: ListTile(
-                leading: const Icon(Icons.menu_book, color: kPrimary),
                 title: const Text('App Manual',
                     style: TextStyle(
                         fontWeight: FontWeight.w700, color: kInk)),
-                subtitle: const Text(
-                    'Har feature ki guide, diagram ke saath · locked read-only'),
-                trailing: const Icon(Icons.lock, color: kMuted, size: 20),
                 onTap: () {
                   showActionFeedback(context, FeedbackKind.folder,
                       big: false);

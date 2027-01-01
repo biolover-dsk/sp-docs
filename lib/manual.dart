@@ -4,7 +4,6 @@
 import 'dart:typed_data';
 import 'dart:ui' show Rect;
 import 'package:flutter/material.dart';
-import 'package:pdfrx/pdfrx.dart' hide PdfDocument;
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 import 'theme.dart';
 
@@ -126,7 +125,7 @@ const _sections = <_Section>[
         'Festival theme default OFF rehti hai; Settings se ON karne par hi festival wale din theme aati hai.',
         'Animation on/off aur App lock (fingerprint/PIN) yahi se chalta hai.',
         'Storage me app size, saved files aur cache dikhta hai; Clear cache aur Delete saved yahi hai.',
-        'Neeche App Manual hai: yehi guide, locked read-only — sirf padh sakte ho, edit nahi.',
+        'Neeche App Manual hai: yehi guide — sirf padh sakte ho, edit nahi.',
       ]),
   _Section('12. Festival Theme', ['Date aayi', 'Theme lagi', '? details'],
       [
@@ -185,7 +184,7 @@ Uint8List buildManualPdf() {
       brush: accent, bounds: Rect.fromLTWH(0, 132, size.width, 26));
   page.graphics.drawString(
       'Har section aur feature ki poori jaankari, diagram ke saath.\n'
-      'Ye manual locked aur read-only hai: sirf padho, scroll karo,\n'
+      'Ye manual sirf padhne ke liye hai: padho, scroll karo,\n'
       'zoom karo aur search karke highlight dekho.',
       bodyFont,
       brush: ink,
@@ -263,9 +262,11 @@ Uint8List buildManualPdf() {
   return bytes;
 }
 
-/// Locked read-only manual viewer. Main reader se bilkul alag:
-/// edit, save, share kuch nahi — sirf scroll, pinch zoom aur
-/// search highlight (agle/pichle match par jump).
+/// Read-only manual viewer. Main reader se bilkul alag:
+/// edit, save, share kuch nahi — sirf scroll, pinch/button zoom aur
+/// search highlight (agle/pichle match wale section par jump).
+/// Native text rendering hai, isliye PDF viewer blank/loading par
+/// atke bina manual turant khulta hai.
 class AppManualPage extends StatefulWidget {
   const AppManualPage({super.key});
   @override
@@ -273,56 +274,115 @@ class AppManualPage extends StatefulWidget {
 }
 
 class _AppManualPageState extends State<AppManualPage> {
-  final _controller = PdfViewerController();
-  late final PdfTextSearcher _searcher = PdfTextSearcher(_controller);
-  final _query = TextEditingController();
-  int _matches = 0;
+  final _queryCtrl = TextEditingController();
+  final _sectionKeys =
+      List<GlobalKey>.generate(_sections.length, (_) => GlobalKey());
+  String _query = '';
   int _current = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _searcher.addListener(_onSearchChanged);
-  }
-
-  void _onSearchChanged() {
-    if (!mounted) return;
-    setState(() {
-      _matches = _searcher.matches.length;
-      _current = _searcher.currentIndex ?? 0;
-    });
-  }
+  double _scale = 1;
+  double _baseScale = 1;
 
   @override
   void dispose() {
-    _searcher.removeListener(_onSearchChanged);
-    _searcher.dispose();
-    _query.dispose();
+    _queryCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _search(String q) async {
-    if (q.trim().isEmpty) {
-      _searcher.resetTextSearch();
-      return;
+  bool _sectionMatches(_Section s, String q) =>
+      s.title.toLowerCase().contains(q) ||
+      s.diagram.any((d) => d.toLowerCase().contains(q)) ||
+      s.lines.any((l) => l.toLowerCase().contains(q));
+
+  List<int> get _matchSections {
+    final q = _query.trim().toLowerCase();
+    if (q.isEmpty) return const [];
+    return [
+      for (var i = 0; i < _sections.length; i++)
+        if (_sectionMatches(_sections[i], q)) i,
+    ];
+  }
+
+  int get _matchCount {
+    final q = _query.trim().toLowerCase();
+    if (q.isEmpty) return 0;
+    var count = 0;
+    for (final s in _sections) {
+      for (final text in [s.title, ...s.diagram, ...s.lines]) {
+        var start = 0;
+        final lower = text.toLowerCase();
+        while (true) {
+          final at = lower.indexOf(q, start);
+          if (at < 0) break;
+          count++;
+          start = at + q.length;
+        }
+      }
     }
-    _searcher.startTextSearch(q.trim());
+    return count;
+  }
+
+  void _jumpToMatch(int delta) {
+    final matches = _matchSections;
+    if (matches.isEmpty) return;
+    setState(() {
+      _current = (_current + delta) % matches.length;
+      if (_current < 0) _current += matches.length;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ctx = _sectionKeys[matches[_current]].currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(ctx,
+            duration: const Duration(milliseconds: 350),
+            alignment: 0.05);
+      }
+    });
+  }
+
+  Widget _highlighted(String text, TextStyle style) {
+    final q = _query.trim();
+    if (q.isEmpty) return Text(text, style: style);
+    final lower = text.toLowerCase();
+    final needle = q.toLowerCase();
+    final spans = <TextSpan>[];
+    var start = 0;
+    while (true) {
+      final at = lower.indexOf(needle, start);
+      if (at < 0) {
+        spans.add(TextSpan(text: text.substring(start)));
+        break;
+      }
+      if (at > start) spans.add(TextSpan(text: text.substring(start, at)));
+      spans.add(TextSpan(
+        text: text.substring(at, at + q.length),
+        style: const TextStyle(
+            backgroundColor: Color(0xFFFFEB3B),
+            color: kInk,
+            fontWeight: FontWeight.w800),
+      ));
+      start = at + q.length;
+    }
+    return RichText(text: TextSpan(style: style, children: spans));
   }
 
   @override
   Widget build(BuildContext context) {
-    final bytes = buildManualPdf();
+    final matches = _matchSections;
+    final count = _matchCount;
     return Scaffold(
       appBar: AppBar(
         title: const Text('App Manual'),
-        actions: const [
-          Padding(
-            padding: EdgeInsets.only(right: 14),
-            child: Row(children: [
-              Icon(Icons.lock, size: 18),
-              SizedBox(width: 4),
-              Text('Read-only', style: TextStyle(fontWeight: FontWeight.w700)),
-            ]),
+        actions: [
+          IconButton(
+            tooltip: 'Zoom out',
+            icon: const Icon(Icons.zoom_out),
+            onPressed: () =>
+                setState(() => _scale = (_scale - 0.15).clamp(0.75, 2.2)),
+          ),
+          IconButton(
+            tooltip: 'Zoom in',
+            icon: const Icon(Icons.zoom_in),
+            onPressed: () =>
+                setState(() => _scale = (_scale + 0.15).clamp(0.75, 2.2)),
           ),
         ],
       ),
@@ -332,54 +392,146 @@ class _AppManualPageState extends State<AppManualPage> {
           child: Row(children: [
             Expanded(
               child: TextField(
-                controller: _query,
+                controller: _queryCtrl,
                 decoration: const InputDecoration(
                   prefixIcon: Icon(Icons.search),
                   hintText: 'Manual me search karo… (PIN, festival, save)',
                   border: OutlineInputBorder(),
                   isDense: true,
                 ),
-                onSubmitted: _search,
-                onChanged: (v) {
-                  if (v.trim().isEmpty) _searcher.resetTextSearch();
-                },
+                onChanged: (v) => setState(() {
+                  _query = v;
+                  _current = 0;
+                }),
+                onSubmitted: (_) => _jumpToMatch(0),
               ),
-            ),
-            IconButton(
-              tooltip: 'Search',
-              icon: const Icon(Icons.search),
-              onPressed: () => _search(_query.text),
             ),
             IconButton(
               tooltip: 'Previous match',
               icon: const Icon(Icons.keyboard_arrow_up),
-              onPressed: _matches == 0 ? null : _searcher.goToPrevMatch,
+              onPressed: matches.isEmpty ? null : () => _jumpToMatch(-1),
             ),
             IconButton(
               tooltip: 'Next match',
               icon: const Icon(Icons.keyboard_arrow_down),
-              onPressed: _matches == 0 ? null : _searcher.goToNextMatch,
+              onPressed: matches.isEmpty ? null : () => _jumpToMatch(1),
             ),
           ]),
         ),
-        if (_query.text.trim().isNotEmpty)
+        if (_query.trim().isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(bottom: 4),
             child: Text(
-                _matches == 0
+                count == 0
                     ? 'Koi match nahi mila'
-                    : 'Match ${_current + 1} / $_matches — highlight dekho',
+                    : '$count match mile — peela highlight dekho',
                 style: const TextStyle(color: kMuted, fontSize: 12.5)),
           ),
         Expanded(
-          child: PdfViewer.data(
-            bytes,
-            sourceName: 'memory:sp-docs-app-manual-${bytes.length}',
-            controller: _controller,
-            params: PdfViewerParams(
-              margin: 8,
-              backgroundColor: const Color(0xFFF3EFFF),
-              pagePaintCallbacks: [_searcher.pageTextMatchPaintCallback],
+          child: GestureDetector(
+            onScaleStart: (_) => _baseScale = _scale,
+            onScaleUpdate: (d) {
+              if (d.pointerCount >= 2) {
+                setState(
+                    () => _scale = (_baseScale * d.scale).clamp(0.75, 2.2));
+              }
+            },
+            child: ListView.builder(
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
+              itemCount: _sections.length + 1,
+              itemBuilder: (context, index) {
+                if (index == 0) {
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('SP Docs Pro',
+                            style: TextStyle(
+                                fontSize: 26 * _scale,
+                                fontWeight: FontWeight.w900,
+                                color: kInk)),
+                        const SizedBox(height: 4),
+                        Text(
+                            'Har section aur feature ki poori jaankari, diagram ke saath.',
+                            style: TextStyle(
+                                fontSize: 15 * _scale, color: kMuted)),
+                      ],
+                    ),
+                  );
+                }
+                final s = _sections[index - 1];
+                return Card(
+                  key: _sectionKeys[index - 1],
+                  margin: const EdgeInsets.only(bottom: 14),
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _highlighted(
+                            s.title,
+                            TextStyle(
+                                fontSize: 19 * _scale,
+                                fontWeight: FontWeight.w900,
+                                color: kInk)),
+                        const SizedBox(height: 12),
+                        Row(children: [
+                          for (var i = 0; i < s.diagram.length; i++) ...[
+                            if (i > 0)
+                              const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 4),
+                                child: Icon(Icons.arrow_forward,
+                                    size: 18, color: Color(0xFF7C3AED)),
+                              ),
+                            Expanded(
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 6, vertical: 12),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFEDE9FE),
+                                  border: Border.all(
+                                      color: const Color(0xFF7C3AED)),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Center(
+                                  child: _highlighted(
+                                      s.diagram[i],
+                                      TextStyle(
+                                          fontSize: 12.5 * _scale,
+                                          fontWeight: FontWeight.w700,
+                                          color: kInk)),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ]),
+                        const SizedBox(height: 12),
+                        for (final line in s.lines)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('•  ',
+                                    style: TextStyle(
+                                        fontSize: 15 * _scale, color: kInk)),
+                                Expanded(
+                                  child: _highlighted(
+                                      line,
+                                      TextStyle(
+                                          fontSize: 15 * _scale,
+                                          height: 1.35,
+                                          color: kInk)),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                );
+              },
             ),
           ),
         ),
