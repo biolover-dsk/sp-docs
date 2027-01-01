@@ -15,6 +15,7 @@ import 'errors.dart';
 import 'feedback.dart';
 import 'festival.dart';
 import 'phone_save.dart';
+import 'pin_lock.dart';
 import 'settings.dart';
 import 'smart_tts.dart';
 import 'text_clean.dart';
@@ -1112,19 +1113,86 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
   bool _lockOn = true;
   bool _unlocked = false;
   bool _checking = true;
+  bool _customPinSet = false;
 
   Future<bool> _auth(String reason) async {
     try {
       final auth = LocalAuthentication();
       final supported = await auth.isDeviceSupported();
-      if (!supported) return true; // phone me lock hi nahi: band mat karo
+      if (!supported) return false; // PIN se khul jayega
       return await auth.authenticate(
         localizedReason: reason,
         options: const AuthenticationOptions(
             stickyAuth: true, biometricOnly: false),
       );
     } catch (_) {
-      return true;
+      return false;
+    }
+  }
+
+  /// PIN unlock: default developer PIN (additional key) ya user ka
+  /// khud set kiya hua 4-digit PIN — dono chalenge jab lock ON ho.
+  Future<bool> _pinUnlock() async {
+    final pin = await showPinDialog(context,
+        title: 'Private folder PIN',
+        subtitle: 'Apna 4-digit PIN dalo');
+    if (pin == null || !mounted) return false;
+    if (isDeveloperPin(pin)) return true;
+    try {
+      final p = await SharedPreferences.getInstance();
+      final saved = p.getString('private_custom_pin_hash');
+      if (saved != null && saved == hashPin(pin)) return true;
+    } catch (_) {}
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Galat PIN')));
+    }
+    return false;
+  }
+
+  /// Fingerprint/system lock ya PIN — jo bhi sahi ho.
+  Future<bool> _authorize(String reason) async {
+    if (await _auth(reason)) return true;
+    if (!mounted) return false;
+    return _pinUnlock();
+  }
+
+  Future<void> _setCustomPin() async {
+    final pin = await showPinDialog(context,
+        title: _customPinSet ? 'Change your PIN' : 'Set your PIN',
+        subtitle: 'Apna naya 4-digit PIN chuno',
+        confirmLabel: 'Next');
+    if (pin == null || !mounted) return;
+    final again = await showPinDialog(context,
+        title: 'PIN dobara dalo',
+        subtitle: 'Confirm karne ke liye wahi PIN phir dalo',
+        confirmLabel: 'Save PIN');
+    if (again == null || !mounted) return;
+    if (again != pin) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Dono PIN alag hain — phir try karo')));
+      return;
+    }
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString('private_custom_pin_hash', hashPin(pin));
+    } catch (_) {}
+    if (mounted) {
+      setState(() => _customPinSet = true);
+      showActionFeedback(context, FeedbackKind.lock,
+          message: 'Tumhara PIN set ho gaya', big: false);
+    }
+  }
+
+  Future<void> _removeCustomPin() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.remove('private_custom_pin_hash');
+    } catch (_) {}
+    if (mounted) {
+      setState(() => _customPinSet = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Apna PIN hata diya')));
     }
   }
 
@@ -1132,6 +1200,7 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
     try {
       final p = await SharedPreferences.getInstance();
       _lockOn = p.getBool('private_lock_on') ?? true;
+      _customPinSet = p.getString('private_custom_pin_hash') != null;
     } catch (_) {}
     if (!_lockOn) {
       if (mounted) setState(() { _unlocked = true; _checking = false; });
@@ -1145,7 +1214,7 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
   }
 
   Future<void> _setLock(bool on) async {
-    if (!on && !await _auth('Lock band karne ke liye fingerprint / PIN')) {
+    if (!on && !await _authorize('Lock band karne ke liye fingerprint / PIN')) {
       return;
     }
     try {
@@ -1330,6 +1399,19 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
                   icon: const Icon(Icons.fingerprint),
                   label: const Text('Unlock — fingerprint / PIN'),
                 ),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final ok = await _pinUnlock();
+                    if (mounted && ok) {
+                      setState(() => _unlocked = true);
+                      showActionFeedback(context, FeedbackKind.unlock,
+                          big: false);
+                    }
+                  },
+                  icon: const Icon(Icons.pin),
+                  label: const Text('PIN se kholo'),
+                ),
               ],
             ),
           ),
@@ -1352,6 +1434,25 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
                     'Phone ka fingerprint / PIN / pattern lagega kholne me'),
                 value: _lockOn,
                 onChanged: _setLock,
+              ),
+            ),
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.pin, color: kPrimary),
+                title: Text(_customPinSet ? 'Change your PIN' : 'Set your PIN',
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w700, color: kInk)),
+                subtitle: Text(_customPinSet
+                    ? 'Tumhara 4-digit PIN set hai — usi se folder khulega'
+                    : 'Apna 4-digit PIN banao, usi se folder khulega'),
+                trailing: _customPinSet
+                    ? IconButton(
+                        tooltip: 'Remove my PIN',
+                        icon: const Icon(Icons.delete_outline,
+                            color: Color(0xFFE63946)),
+                        onPressed: _removeCustomPin)
+                    : const Icon(Icons.chevron_right),
+                onTap: _setCustomPin,
               ),
             ),
             Card(

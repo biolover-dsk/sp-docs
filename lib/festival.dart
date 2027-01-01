@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'pin_lock.dart';
 import 'settings.dart';
 import 'theme.dart';
 
@@ -490,19 +491,33 @@ class FestivalSettingsCard extends StatelessWidget{
       ValueListenableBuilder<FestivalKind?>(valueListenable:festivalPreview,builder:(_,preview,__){
         final f=preview==null?null:_f[preview];
         return ListTile(
-          leading:Icon(f?.icon??Icons.visibility_outlined,color:f?.primary??kPrimary),
+          leading:Icon(f?.icon??Icons.lock_outline,color:f?.primary??kPrimary),
           title:const Text('Preview festival theme',style:TextStyle(fontWeight:FontWeight.w700,color:kInk)),
           subtitle:Text(f==null
-            ?'Ek baar koi bhi festival theme abhi dekh lo'
+            ?'Developer only — PIN lagega'
             :'Preview chal raha hai: ${f.name} · ${f.hindi}'),
           trailing:f==null
             ?const Icon(Icons.chevron_right)
             :IconButton(tooltip:'Stop preview',icon:const Icon(Icons.close),
                 onPressed:()=>festivalPreview.value=null),
-          onTap:()=>_pickPreview(context),
+          onTap:()=>_unlockPreview(context),
         );
       }),
     ])));
+  }
+
+  /// Permanent developer lock: preview sirf developer PIN se khulega.
+  Future<void> _unlockPreview(BuildContext context) async {
+    final pin = await showPinDialog(context,
+        title: 'Developer PIN',
+        subtitle: 'Festival preview sirf developer ke liye hai.');
+    if (pin == null || !context.mounted) return;
+    if (!isDeveloperPin(pin)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Galat PIN — preview nahi khula')));
+      return;
+    }
+    _pickPreview(context);
   }
 
   void _pickPreview(BuildContext context){
