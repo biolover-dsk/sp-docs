@@ -199,7 +199,44 @@ Future<void> playFeedbackSound(FeedbackKind kind, {bool preview = false}) async 
   }
 }
 
-/// Settings me Sound ka poora section: profile, master volume, aur
+/// Settings > Sound folder: tap karne par ye alag screen khulti hai,
+/// saari sound settings isi ke andar hain (Settings list me inline nahi).
+class SoundSettingsPage extends StatelessWidget {
+  const SoundSettingsPage({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Sound')),
+      body: PastelBackground(
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            ValueListenableBuilder<bool>(
+              valueListenable: AppSettings.soundOn,
+              builder: (_, on, __) => Card(
+                child: SwitchListTile(
+                  secondary: const Icon(Icons.volume_up, color: kPrimary),
+                  title: const Text('Sound',
+                      style: TextStyle(
+                          fontWeight: FontWeight.w700, color: kInk)),
+                  subtitle: const Text('Light sound on every action'),
+                  value: on,
+                  onChanged: (x) {
+                    AppSettings.setSound(x);
+                    if (x) playFeedbackSound(FeedbackKind.tap, preview: true);
+                  },
+                ),
+              ),
+            ),
+            const SoundSettingsSection(),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Sound screen ke andar ka poora section: profile, master volume, aur
 /// har feature ke liye on/off + volume + pitch + tone + preview.
 class SoundSettingsSection extends StatelessWidget {
   const SoundSettingsSection({super.key});
@@ -214,7 +251,7 @@ class SoundSettingsSection extends StatelessWidget {
             const Row(children: [
               Icon(Icons.graphic_eq, color: kPrimary),
               SizedBox(width: 8),
-              Text('Sound', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: kInk)),
+              Text('Har feature ka sound', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: kInk)),
             ]),
             const SizedBox(height: 4),
             const Text('Har feature ka sound alag set karo: volume, pitch (neechi/oonchi awaaz), tone. Play dabakar sun lo.'),

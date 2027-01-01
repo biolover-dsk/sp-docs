@@ -123,9 +123,28 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
             ),
-            _tile('Sound', 'Light sound on every action', AppSettings.soundOn,
-                AppSettings.setSound, Icons.volume_up),
-            const SoundSettingsSection(),
+            // Sound ka folder: tap karne par alag screen khulegi,
+            // saari sound settings usi ke andar (yahan inline nahi).
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.folder, color: kPrimary),
+                title: const Text('Sound',
+                    style: TextStyle(
+                        fontWeight: FontWeight.w700, color: kInk)),
+                subtitle: const Text(
+                    'Har feature ka sound, volume, pitch, tone'),
+                trailing: const Icon(Icons.chevron_right, color: kMuted),
+                onTap: () {
+                  showActionFeedback(context, FeedbackKind.folder,
+                      big: false);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => const SoundSettingsPage()),
+                  );
+                },
+              ),
+            ),
             _tile('Animation', 'Small animation on every action',
                 AppSettings.animationOn, AppSettings.setAnimation,
                 Icons.auto_awesome),
