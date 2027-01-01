@@ -589,28 +589,25 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
     await File('${dir.path}/$name').writeAsBytes(bytes, flush: true);
   }
 
-  /// WhatsApp / Telegram direct share. Tries the native
-  /// 'pdftools/share' channel (method 'shareTo', args: app, paths, mime)
-  /// and falls back to the system share sheet when it is not available.
+  /// WhatsApp / Telegram DIRECT share: package-targeted SEND intent
+  /// opens that app's own chat-select screen. No generic share sheet
+  /// fallback — if the app is missing, say so plainly.
   Future<void> _shareDirect(String app, List<File> files) async {
     final mime = _format == _Format.pdf ? 'application/pdf' : 'image/jpeg';
+    bool? ok;
     try {
-      final ok = await _shareChannel.invokeMethod<bool>('shareTo', {
+      ok = await _shareChannel.invokeMethod<bool>('shareTo', {
         'app': app, // 'whatsapp' | 'telegram'
         'paths': files.map((f) => f.path).toList(),
         'mime': mime,
         'text': _effectiveBase,
       });
-      if (ok == true) return;
-      // Native direct share unavailable (app not installed / R8 / OEM):
-      // fall through to share_plus system sheet, never error out.
     } catch (_) {
-      // MissingPlugin / Platform / any native failure: share_plus fallback.
+      ok = false;
     }
-    await Share.shareXFiles(
-      files.map((f) => XFile(f.path, mimeType: mime)).toList(),
-      subject: _effectiveBase,
-    );
+    if (ok != true) {
+      throw '${app == 'whatsapp' ? 'WhatsApp' : 'Telegram'} is not installed on this phone';
+    }
   }
 
   /// Runs one destination action. Returns a success message, or null when
@@ -1205,17 +1202,14 @@ Future<bool> showGenericSaveSheet(BuildContext context, File file) async {
   switch (choice) {
     case 'WhatsApp':
     case 'Telegram':
-      try {
-        final ok = await _shareChannel.invokeMethod<bool>('shareTo', {
-          'app': choice.toLowerCase(),
-          'paths': [file.path],
-          'mime': mimeForName(name),
-          'text': name,
-        });
-        if (ok != true) throw 'unavailable';
-      } catch (_) {
-        await Share.shareXFiles([XFile(file.path)], subject: name);
-      }
+      // Direct to that app's chat picker, never the generic sheet.
+      final ok = await _shareChannel.invokeMethod<bool>('shareTo', {
+        'app': choice.toLowerCase(),
+        'paths': [file.path],
+        'mime': mimeForName(name),
+        'text': name,
+      });
+      if (ok != true) throw '$choice is not installed on this phone';
     case 'Phone Storage':
       await saveBytesToDownloads(name, bytes);
     case 'Gallery':

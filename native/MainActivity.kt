@@ -463,7 +463,11 @@ class MainActivity : FlutterFragmentActivity() {
         if (uris.isEmpty()) return false
 
         for (pkg in packages) {
-            if (packageManager.getLaunchIntentForPackage(pkg) == null) continue
+            // No getLaunchIntentForPackage gate: package-visibility can
+            // hide it on some OEMs even when WhatsApp/Telegram is
+            // installed, which forced the generic share sheet. Trying
+            // the package-targeted SEND intent directly opens that
+            // app's own chat picker; ActivityNotFound = not installed.
             val intent = if (uris.size == 1) {
                 Intent(Intent.ACTION_SEND).apply {
                     putExtra(Intent.EXTRA_STREAM, uris[0])
@@ -492,6 +496,8 @@ class MainActivity : FlutterFragmentActivity() {
                 startActivity(intent)
                 return true
             } catch (_: ActivityNotFoundException) {
+                // Try the next package variant.
+            } catch (_: SecurityException) {
                 // Try the next package variant.
             }
         }
