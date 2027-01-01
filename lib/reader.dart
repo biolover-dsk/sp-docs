@@ -4199,6 +4199,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Future<void> _featureHub() async {
     var query = '';
+    // Accordion: ek group khule to dusra auto band ho jaye.
+    final tileControllers = <String, ExpansionTileController>{};
+    ExpansionTileController tileCtrl(String key) =>
+        tileControllers.putIfAbsent(key, ExpansionTileController.new);
+    void accordion(String key, bool expanded) {
+      if (!expanded) return;
+      for (final e in tileControllers.entries) {
+        if (e.key != key) e.value.collapse();
+      }
+    }
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -4213,7 +4223,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         for (final f in shown) {
           groups.putIfAbsent(f.$1, () => []).add(f);
         }
-        return _sheet(ctx, '100 Reader Features', SizedBox(
+        return _sheet(ctx, 'Additional Feature', SizedBox(
           height: MediaQuery.of(ctx).size.height * 0.78,
           child: Column(children: [
             TextField(
@@ -4226,10 +4236,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
             Text('${features.length} features · purane tools same to same',
                 style: const TextStyle(color: kMuted, fontSize: 12.5)),
             Expanded(child: ListView(children: [
-              _featureSliders(setLocal),
+              ExpansionTile(
+                controller: tileCtrl('__adjust'),
+                onExpansionChanged: (v) => accordion('__adjust', v),
+                title: const Text('Adjust (contrast, brightness…)',
+                    style: TextStyle(fontWeight: FontWeight.w800)),
+                children: [_featureSliders(setLocal)],
+              ),
               for (final entry in groups.entries)
                 ExpansionTile(
-                  initiallyExpanded: query.isNotEmpty,
+                  controller: tileCtrl(entry.key),
+                  onExpansionChanged: (v) => accordion(entry.key, v),
                   title: Text('${entry.key} (${entry.value.length})',
                       style: const TextStyle(fontWeight: FontWeight.w800)),
                   children: [
@@ -5369,109 +5386,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
               PopupMenuButton<String>(
                 tooltip: 'More',
                 padding: const EdgeInsets.symmetric(horizontal: 7),
+                // 3-dot me sirf Additional Feature: baki saare naam
+                // (Speed Reading, Search, Save, Share…) usi ke andar
+                // hain, bahar duplicate nahi rakhe.
                 onSelected: (v) {
-                  switch (v) {
-                    case 'features':
-                      _featureHub();
-                      break;
-                    case 'speedread':
-                      _speedReading();
-                      break;
-                    case 'autoscroll':
-                      _autoPlaying ? _stopAutoScroll() : _startAutoScroll();
-                      break;
-                    case 'focus':
-                      setState(() => _focusRuler = !_focusRuler);
-                      _saveFeaturePrefs();
-                      break;
-                    case 'bookmark':
-                      _addBookmark();
-                      break;
-                    case 'search':
-                      _searchSheet();
-                      break;
-                    case 'open':
-                      _pickPdf();
-                      break;
-                    case 'save':
-                      _saveDialog();
-                      break;
-                    case 'share':
-                      _share();
-                      break;
-                    case 'print':
-                      _print();
-                      break;
-                    case 'info':
-                      _fileInfo();
-                      break;
-                    case 'settings':
-                      _settingsSheet();
-                      break;
-                  }
+                  if (v == 'features') _featureHub();
                 },
                 itemBuilder: (_) => const [
                   PopupMenuItem(
                       value: 'features',
                       child: ListTile(
                           leading: Icon(Icons.auto_awesome),
-                          title: Text('100 Reader Features'))),
-                  PopupMenuItem(
-                      value: 'speedread',
-                      child: ListTile(
-                          leading: Icon(Icons.speed),
-                          title: Text('Speed Reading'))),
-                  PopupMenuItem(
-                      value: 'autoscroll',
-                      child: ListTile(
-                          leading: Icon(Icons.play_circle_outline),
-                          title: Text('Auto-scroll on/off'))),
-                  PopupMenuItem(
-                      value: 'focus',
-                      child: ListTile(
-                          leading: Icon(Icons.horizontal_rule),
-                          title: Text('Focus ruler on/off'))),
-                  PopupMenuDivider(),
-                  PopupMenuItem(
-                      value: 'bookmark',
-                      child: ListTile(
-                          leading: Icon(Icons.bookmark_border),
-                          title: Text('Bookmark this page'))),
-                  PopupMenuItem(
-                      value: 'search',
-                      child: ListTile(
-                          leading: Icon(Icons.search),
-                          title: Text('Search in PDF'))),
-                  PopupMenuItem(
-                      value: 'open',
-                      child: ListTile(
-                          leading: Icon(Icons.folder_open),
-                          title: Text('Open another PDF'))),
-                  PopupMenuItem(
-                      value: 'save',
-                      child: ListTile(
-                          leading: Icon(Icons.save),
-                          title: Text('Save…'))),
-                  PopupMenuItem(
-                      value: 'share',
-                      child: ListTile(
-                          leading: Icon(Icons.share),
-                          title: Text('Share'))),
-                  PopupMenuItem(
-                      value: 'print',
-                      child: ListTile(
-                          leading: Icon(Icons.print),
-                          title: Text('Print'))),
-                  PopupMenuItem(
-                      value: 'info',
-                      child: ListTile(
-                          leading: Icon(Icons.info_outline),
-                          title: Text('File information'))),
-                  PopupMenuItem(
-                      value: 'settings',
-                      child: ListTile(
-                          leading: Icon(Icons.tune),
-                          title: Text('Reader settings'))),
+                          title: Text('Additional Feature'))),
                 ],
               ),
             ],
