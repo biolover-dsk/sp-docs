@@ -51,7 +51,6 @@ import 'package:syncfusion_flutter_pdf/pdf.dart';
 
 import 'errors.dart';
 import 'feedback.dart';
-import 'festival.dart' show FestivalReaderDecoration;
 import 'office_reader.dart';
 import 'phone_save.dart';
 import 'reader/smooth_viewer.dart';
@@ -5509,7 +5508,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 ),
               ),
               ..._featureOverlays(hasDoc),
-              const Positioned.fill(child: FestivalReaderDecoration()),
               if (_brightness < 0.999)
                 Positioned.fill(
                   child: IgnorePointer(

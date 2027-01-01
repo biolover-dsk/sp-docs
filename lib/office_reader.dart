@@ -25,7 +25,6 @@ import 'office_editor.dart';
 import 'resume.dart';
 import 'smart_tts.dart';
 import 'feedback.dart';
-import 'festival.dart' show FestivalReaderDecoration;
 import 'text_clean.dart';
 import 'theme.dart';
 import 'utils.dart';
@@ -1424,7 +1423,6 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
           bottomBar,
         ],
       )),
-        const Positioned.fill(child: FestivalReaderDecoration()),
       ]),
     );
   }

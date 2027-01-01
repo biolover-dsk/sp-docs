@@ -41,8 +41,8 @@ class PdfToolsApp extends StatelessWidget {
       builder: (_, _____, ______) => MaterialApp(
       title: 'SP Docs Pro',
       debugShowCheckedModeBanner: false,
-      theme: festivalTheme(appTheme, activeFestival()),
-      darkTheme: festivalTheme(appDarkTheme, activeFestival()),
+      theme: appTheme,
+      darkTheme: appDarkTheme,
       themeMode: dark ? ThemeMode.dark : ThemeMode.light,
       // Hindi/Devanagari fallback for every screen, dialogs included.
       builder: (context, child) => DefaultTextStyle.merge(

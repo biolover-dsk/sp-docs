@@ -9,7 +9,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'feedback.dart';
-import 'festival.dart' show festivalCentreAllowed;
+import 'festival.dart'
+    show activeFestival, festivalPreview, festivalReaderHomeActive, festivalTheme;
 import 'office_reader.dart';
 import 'part6.dart' show Library;
 import 'part8.dart';
@@ -220,7 +221,7 @@ class _MainShellState extends State<MainShell> {
   void _selectTab(int index) {
     if (index == _tab) return;
     setState(() { _tab = index; if (index == 1) _toolsBuilt = true; });
-    festivalCentreAllowed.value = index == 0; // centre motifs: Reader tab only
+    festivalReaderHomeActive.value = index == 0; // festival: Reader home tab only
     _celebrateShell(
       context,
       kind: index == 0 ? FeedbackKind.open : FeedbackKind.tap,
@@ -605,7 +606,17 @@ class _MainShellState extends State<MainShell> {
           children: [
             // Reader is the default tab. Tools builds lazily on first
             // visit so cold start / WhatsApp open stays fast.
-            ReaderDashboard(),
+            // Festival theme rang sirf Reader home tab par; baki sab plain.
+            ValueListenableBuilder<bool>(
+              valueListenable: AppSettings.festivalOn,
+              builder: (_, __, ___) => ValueListenableBuilder(
+                valueListenable: festivalPreview,
+                builder: (_, ____, _____) => Theme(
+                  data: festivalTheme(Theme.of(context), activeFestival()),
+                  child: ReaderDashboard(),
+                ),
+              ),
+            ),
             if (_tab == 1 || _toolsBuilt) widget.tools else const SizedBox.shrink(),
           ],
         ),

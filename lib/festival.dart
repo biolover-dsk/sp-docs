@@ -120,10 +120,10 @@ Festival? activeFestival(){
 }
 List<Festival> get allFestivals=>_f.values.toList();
 
-/// True only on the Reader tab/page. Festival decoration stays on the
-/// side walls everywhere; at most two tiny motifs may drift near the
-/// centre, and only while this is true. All other pages: sides only.
-final festivalCentreAllowed = ValueNotifier<bool>(true);
+/// True only while the Reader HOME tab is selected. Festival theme,
+/// side-wall decoration and the ? button exist only there — never in
+/// an open PDF/document reader, Tools, Settings or anywhere else.
+final festivalReaderHomeActive = ValueNotifier<bool>(true);
 
 ThemeData festivalTheme(ThemeData base,Festival? f){
   if(f==null) return base;
@@ -158,6 +158,7 @@ class _FestivalGateState extends State<FestivalGate>{
   Future<void> _maybePopup() async {
     await Future<void>.delayed(const Duration(milliseconds:900));
     final f=activeFestival(); if(!mounted||f==null) return;
+    if(!(ModalRoute.of(context)?.isCurrent??true)) return; // open document ke upar popup nahi
     final p=await SharedPreferences.getInstance();
     final today=DateTime.now(); final key='festival_popup_${today.year}-${today.month}-${today.day}_${f.kind.name}';
     if(p.getBool(key)==true) return;
@@ -167,10 +168,10 @@ class _FestivalGateState extends State<FestivalGate>{
   @override Widget build(BuildContext context){
     return ValueListenableBuilder<bool>(valueListenable:AppSettings.festivalOn,builder:(_,__,___)=>
       ValueListenableBuilder<FestivalKind?>(valueListenable:festivalPreview,builder:(_,___,____)=>
-      ValueListenableBuilder<bool>(valueListenable:festivalCentreAllowed,builder:(_,centre,__){
-      final f=activeFestival();
+      ValueListenableBuilder<bool>(valueListenable:festivalReaderHomeActive,builder:(_,readerHome,__){
+      final f=readerHome?activeFestival():null;
       return Stack(children:[widget.child,
-        if(f!=null) Positioned.fill(child:IgnorePointer(child:_LiveFestivalTheme(f,allowCentre:centre))),
+        if(f!=null) Positioned.fill(child:IgnorePointer(child:_LiveFestivalTheme(f,allowCentre:true))),
         if(f!=null) Positioned(left:14,bottom:92,child:SafeArea(child:FloatingActionButton.small(
           heroTag:'festivalHelp',backgroundColor:f.primary,foregroundColor:Colors.white,
           tooltip:'${f.name} — kya hai, kyu manaya jata hai?',
@@ -181,24 +182,9 @@ class _FestivalGateState extends State<FestivalGate>{
   }
 }
 
-/// Decoration overlay for a pushed reader page: side walls plus at
-/// most two tiny centre motifs. Touch passes through.
-class FestivalReaderDecoration extends StatelessWidget{
-  const FestivalReaderDecoration({super.key});
-  @override Widget build(BuildContext context)=>
-    ValueListenableBuilder<bool>(valueListenable:AppSettings.festivalOn,builder:(_,__,___)=>
-    ValueListenableBuilder<FestivalKind?>(valueListenable:festivalPreview,builder:(_,___,____){
-      final f=activeFestival();
-      if(f==null) return const SizedBox.shrink();
-      return IgnorePointer(child:_LiveFestivalTheme(f,allowCentre:true));
-    }));
-}
-
-/// Live festival decoration kept on the side walls only (left/right
-/// edges): garland dots and the festival's animated motifs travel up
-/// or down the walls, never across the middle. Only on the reader
-/// page may two tiny motifs drift near the centre. Touch passes
-/// through; next day it is gone automatically.
+/// Live festival decoration on the Reader HOME tab only, kept on the
+/// side walls (left/right edges) with at most two tiny centre motifs.
+/// Never inside an open document. Touch passes through.
 class _LiveFestivalTheme extends StatefulWidget{
   final Festival f; final bool allowCentre;
   const _LiveFestivalTheme(this.f,{this.allowCentre=false});
