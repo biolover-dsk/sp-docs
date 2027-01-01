@@ -118,7 +118,7 @@ Festival? festivalFor(DateTime now){
 Festival? activeFestival(){
   if(!AppSettings.festivalOn.value) return null;
   final p=AppSettings.festivalPreview.value;
-  if(p!=null) final m=_f.values.where((e)=>e.kind.name==p); return m.isEmpty?null:m.first;
+  if(p!=null){final mm=_f.values.where((e)=>e.kind.name==p); return mm.isEmpty?null:mm.first;}
   return festivalFor(DateTime.now());
 }
 List<Festival> get allFestivals=>_f.values.toList();
