@@ -69,16 +69,19 @@ class DocPage {
   final List<String> paragraphs;
   final List<Uint8List> images;
   final List<List<String>>? table; // spreadsheet / csv grid
+  final String searchExtra; // notes / master text: search me mile, dikhe nahi
   const DocPage({
     this.title = '',
     this.paragraphs = const [],
     this.images = const [],
     this.table,
+    this.searchExtra = '',
   });
   String get text => cleanExtractedText([
         if (title.isNotEmpty) title,
         ...paragraphs,
         if (table != null) ...table!.map((r) => r.join('  ')),
+        if (searchExtra.isNotEmpty) searchExtra,
       ].join('\n'));
 }
 
@@ -220,6 +223,11 @@ ParsedDoc _parsePptx(Uint8List bytes) {
       title: texts.isNotEmpty ? texts.first : 'Slide ${i + 1}',
       paragraphs: texts.length > 1 ? texts.sublist(1) : const [],
       images: images,
+      // Speaker notes + master/layout ka text bhi search me recognize ho.
+      searchExtra: [
+        slide.notes,
+        for (final e in slide.bgElements) e.text,
+      ].where((t) => t.trim().isNotEmpty).join('\n'),
     ));
   }
   return ParsedDoc('Slides', pages, aspect: deck.aspect, deck: deck);
@@ -891,6 +899,17 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
   String _pdfSafe(String s) =>
       s.replaceAll(RegExp(r'[^\x20-\x7E]'), ' ').replaceAll(RegExp(r' {2,}'), ' ');
 
+  /// Search recognize improve: smart quotes/dash, extra spaces, line
+  /// breaks aur zero-width chars ki wajah se match miss nahi hoga.
+  String _normSearch(String s) => cleanExtractedText(s)
+      .toLowerCase()
+      .replaceAll(RegExp(r'[\u2018\u2019\u02BC]'), "'")
+      .replaceAll(RegExp(r'[\u201C\u201D]'), '"')
+      .replaceAll(RegExp(r'[\u2013\u2014\u2212]'), '-')
+      .replaceAll(RegExp(r'[\u200B-\u200D\uFEFF\u00AD]'), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+
   void _showSearch() {
     final controller = TextEditingController(text: _query);
     showModalBottomSheet<void>(
@@ -903,10 +922,10 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
         return StatefulBuilder(builder: (ctx, setSheet) {
           final hits = <({int page, int count, String snippet})>[];
           if (query.trim().isNotEmpty) {
-            final q = query.toLowerCase();
+            final q = _normSearch(query);
             for (var i = 0; i < _doc!.pages.length; i++) {
-              final text = _doc!.pages[i].text;
-              final lower = text.toLowerCase();
+              final text = _normSearch(_doc!.pages[i].text);
+              final lower = text;
               var count = 0, at = lower.indexOf(q);
               final first = at;
               while (at >= 0) {
@@ -943,9 +962,18 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
                   TextField(
                     controller: controller,
                     autofocus: true,
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                         hintText: 'Type a word…',
-                        prefixIcon: Icon(Icons.search)),
+                        prefixIcon: const Icon(Icons.search),
+                        suffixIcon: query.isEmpty
+                            ? null
+                            : IconButton(
+                                icon: const Icon(Icons.clear),
+                                onPressed: () {
+                                  controller.clear();
+                                  setSheet(() => query = '');
+                                  setState(() => _query = '');
+                                })),
                     onChanged: (v) => setSheet(() => query = v),
                   ),
                   const SizedBox(height: 10),
@@ -1067,6 +1095,33 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
     return RichText(text: TextSpan(style: style, children: spans));
   }
 
+  /// Exact slide par search highlight: slide waisi ki waisi chalti
+  /// rahegi, sirf match wale text box par peeli patti + border aayega.
+  Widget _searchWrap(SlideEl e, Size canvas, Widget child) {
+    final q = _normSearch(_query);
+    if (q.isEmpty) return child;
+    final elText = _normSearch([
+      e.text,
+      for (final row in e.table)
+        row.map((c) => c.paras.map((x) => x.text).join(' ')).join(' '),
+    ].join(' '));
+    if (!elText.contains(q)) return child;
+    return Stack(children: [
+      child,
+      Positioned.fill(
+        child: IgnorePointer(
+          child: Container(
+            decoration: BoxDecoration(
+              color: const Color(0x59FFE066),
+              border: Border.all(color: const Color(0xFFFFB703), width: 2),
+              borderRadius: BorderRadius.circular(4),
+            ),
+          ),
+        ),
+      ),
+    ]);
+  }
+
   Widget _pageView(DocPage page, int index) {
     // PPT khulne ka style sabse pehla wala card style hi hai (title,
     // photo, bullets ek safed card me). Editing (pencil) aur 3-dot
@@ -1082,7 +1137,7 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
         final w = math.min(box.maxWidth, box.maxHeight * deck.aspect);
         return InteractiveViewer(
           minScale: 1, maxScale: 5,
-          child: Center(child: SizedBox(width: w, child: ExactSlideView(deck: deck, slide: deck.slides[index]))),
+          child: Center(child: SizedBox(width: w, child: ExactSlideView(deck: deck, slide: deck.slides[index], elementWrapper: _searchWrap))),
         );
       });
     }
@@ -1137,7 +1192,7 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
                 page.images.isEmpty &&
                 deck != null &&
                 index < deck.slides.length)
-              ExactSlideView(deck: deck, slide: deck.slides[index]),
+              ExactSlideView(deck: deck, slide: deck.slides[index], elementWrapper: _searchWrap),
             if (page.title.isEmpty &&
                 page.paragraphs.isEmpty &&
                 page.images.isEmpty &&
