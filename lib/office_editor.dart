@@ -2607,7 +2607,6 @@ class _DocxEditorScreenState extends State<DocxEditorScreen> {
   }
 
   Future<void> _save({required bool pdf}) async {
-    _commitInlineEdit();
     if (_busy) return;
     setState(() => _busy = true);
     try {
