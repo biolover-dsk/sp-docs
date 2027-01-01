@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
+import 'about.dart';
 import 'errors.dart';
 import 'feedback.dart';
 import 'festival.dart';
@@ -197,6 +198,27 @@ class _SettingsPageState extends State<SettingsPage> {
                     context,
                     MaterialPageRoute(
                         builder: (_) => const AppManualPage()),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 14),
+            // About: Privacy Policy, Security, Terms, Licences.
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.info_outline, color: kPrimary),
+                title: const Text('About',
+                    style: TextStyle(
+                        fontWeight: FontWeight.w700, color: kInk)),
+                subtitle: const Text(
+                    'Privacy Policy, Security, Terms of Use, Licences'),
+                trailing: const Icon(Icons.chevron_right, color: kMuted),
+                onTap: () {
+                  showActionFeedback(context, FeedbackKind.folder,
+                      big: false);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const AboutPage()),
                   );
                 },
               ),
