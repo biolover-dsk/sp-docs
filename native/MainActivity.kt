@@ -19,6 +19,7 @@ import android.os.Environment
 import android.view.WindowManager
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -31,39 +32,78 @@ class MainActivity : FlutterFragmentActivity() {
     private var openWithChannel: MethodChannel? = null
     private var pendingPdfUri: Uri? = null
     private var pendingPdfName: String? = null
-    private var pendingPermission: ((Boolean) -> Unit)? = null
+    private val pendingPermissions = mutableMapOf<Int, (Boolean) -> Unit>()
     private var pendingCreateResult: MethodChannel.Result? = null
     private var pendingCreateBytes: ByteArray? = null
     private var pendingPickResult: MethodChannel.Result? = null
 
-    /// Android 9 and below need the storage permission (direct Allow
-    /// popup). Android 10+ saves through MediaStore, no popup needed.
-    private fun ensureStoragePermission(callback: (Boolean) -> Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            callback(true); return
+    /// Runtime permissions are requested once, just before the feature
+    /// that needs them (or from Settings > Permissions). Documents use
+    /// Android's selected-file picker, so no all-files access is asked.
+    private fun permissionNames(kind: String): Array<String> = when (kind) {
+        "camera" -> arrayOf(Manifest.permission.CAMERA)
+        "photos" -> if (Build.VERSION.SDK_INT >= 33) {
+            arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
+        } else {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
-        if (ContextCompat.checkSelfPermission(
-                this, Manifest.permission.WRITE_EXTERNAL_STORAGE
+        "storage" -> if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            emptyArray()
+        }
+        else -> emptyArray()
+    }
+
+    private fun permissionStatus(kind: String): String {
+        val names = permissionNames(kind)
+        if (names.isEmpty()) return "not_required"
+        if (kind == "photos" && Build.VERSION.SDK_INT >= 34 &&
+            ContextCompat.checkSelfPermission(
+                this, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
             ) == PackageManager.PERMISSION_GRANTED
+        ) return "limited"
+        return if (names.all {
+                ContextCompat.checkSelfPermission(this, it) ==
+                    PackageManager.PERMISSION_GRANTED
+            }) "granted" else "denied"
+    }
+
+    private fun requestRuntimePermission(
+        kind: String, callback: (Boolean) -> Unit
+    ) {
+        val status = permissionStatus(kind)
+        if (status == "granted" || status == "limited" ||
+            status == "not_required"
         ) {
             callback(true); return
         }
-        pendingPermission = callback
+        val requestCode = when (kind) {
+            "camera" -> 7104
+            "photos" -> 7105
+            else -> 7101
+        }
+        pendingPermissions[requestCode] = callback
         ActivityCompat.requestPermissions(
-            this, arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 7101
+            this, permissionNames(kind), requestCode
         )
+    }
+
+    /// Android 9 and below need the storage permission (direct Allow
+    /// popup). Android 10+ saves through MediaStore, no popup needed.
+    private fun ensureStoragePermission(callback: (Boolean) -> Unit) {
+        requestRuntimePermission("storage", callback)
     }
 
     override fun onRequestPermissionsResult(
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 7101) {
-            val granted = grantResults.isNotEmpty() &&
-                grantResults[0] == PackageManager.PERMISSION_GRANTED
-            pendingPermission?.invoke(granted)
-            pendingPermission = null
+        val callback = pendingPermissions.remove(requestCode) ?: return
+        val granted = grantResults.isNotEmpty() && grantResults.all {
+            it == PackageManager.PERMISSION_GRANTED
         }
+        callback(granted)
     }
 
     @Deprecated("Deprecated in Java")
@@ -239,6 +279,31 @@ class MainActivity : FlutterFragmentActivity() {
                     "requestStoragePermission" -> {
                         ensureStoragePermission { granted ->
                             result.success(granted)
+                        }
+                    }
+                    "permissionStatus" -> {
+                        val kind = call.argument<String>("kind") ?: ""
+                        result.success(mapOf(
+                            "status" to permissionStatus(kind),
+                            "sdk" to Build.VERSION.SDK_INT
+                        ))
+                    }
+                    "requestPermission" -> {
+                        val kind = call.argument<String>("kind") ?: ""
+                        requestRuntimePermission(kind) { granted ->
+                            result.success(granted)
+                        }
+                    }
+                    "openAppSettings" -> {
+                        try {
+                            val intent = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", packageName, null)
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("OPEN_FAILED", e.message, null)
                         }
                     }
                     "open" -> {

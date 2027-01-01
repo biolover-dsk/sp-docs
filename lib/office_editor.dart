@@ -22,6 +22,7 @@ import 'package:xml/xml.dart';
 
 import 'errors.dart';
 import 'feedback.dart';
+import 'permissions.dart';
 import 'theme.dart';
 import 'utils.dart';
 
@@ -1694,8 +1695,8 @@ class _PptxEditorScreenState extends State<PptxEditorScreen> {
   }
 
   Future<void> _addImage({bool replace = false}) async {
-    final picked =
-        await ImagePicker().pickImage(source: ImageSource.gallery);
+    final picked = await pickImageWithPermission(context,
+        source: ImageSource.gallery);
     if (picked == null) return;
     final bytes = await picked.readAsBytes();
     // Image form fix: photo ka asli aspect ratio rakho, slide par
@@ -2802,8 +2803,8 @@ class _DocxEditorScreenState extends State<DocxEditorScreen> {
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () async {
-          final picked =
-              await ImagePicker().pickImage(source: ImageSource.gallery);
+          final picked = await pickImageWithPermission(context,
+              source: ImageSource.gallery);
           if (picked == null) return;
           final bytes = await picked.readAsBytes();
           setState(() => _paras.add(DocPara('', image: bytes)));

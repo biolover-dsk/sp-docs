@@ -25,4 +25,4 @@ To the maximum extent permitted by law, the developer is not liable for loss of 
 Features and these terms may be updated in future versions. Continued use of the app after an update means you accept the updated terms.
 
 8. Contact
-Support: Instagram @shubham.kumawat__.
+Support: Instagram @shubham.kumawat__ · Email Shubhamkmwt68@gmail.com.

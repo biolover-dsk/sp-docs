@@ -10,3 +10,5 @@ Your documents are protected by keeping them on your device and by the following
 • Permissions stay minimal: the app asks only for what a feature needs, at the moment you use it.
 
 Good habits we recommend: keep a backup of important documents, use a strong and unique password for locked PDFs, and download SP Docs Pro updates only from official listings.
+
+Support: Instagram @shubham.kumawat__ · Email Shubhamkmwt68@gmail.com.

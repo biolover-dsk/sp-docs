@@ -88,6 +88,19 @@ jobs:
           if 'WRITE_EXTERNAL_STORAGE' not in t:
               t=t.replace('<application',
                 '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>\n    <application',1)
+          # Runtime permissions shown in Settings > Permissions and asked
+          # once, just before Scan/Camera or photo features are first used.
+          # Documents still use Android's selected-file picker (no all-files
+          # access), and modern Android saving needs no storage permission.
+          for perm in [
+              '<uses-permission android:name="android.permission.CAMERA"/>',
+              '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>',
+              '<uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>',
+              '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>',
+          ]:
+              name = perm.split('android.permission.')[1].split('"')[0]
+              if name not in t:
+                  t=t.replace('<application', perm+'\n    <application',1)
           if 'USE_BIOMETRIC' not in t:
               t=t.replace('<application',
                 '<uses-permission android:name="android.permission.USE_BIOMETRIC"/>\n    <uses-permission android:name="android.permission.USE_FINGERPRINT"/>\n    <application',1)

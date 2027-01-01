@@ -14,6 +14,7 @@ import 'package:syncfusion_flutter_pdf/pdf.dart';
 import 'errors.dart';
 import 'feedback.dart';
 import 'part5.dart' show pickPdf;
+import 'permissions.dart';
 import 'smart_save.dart'
     show
         showSmartSaveSheet,
@@ -931,7 +932,8 @@ class _ProSignState extends _ProPdfState<ProSign> {
       });
 
   Future<void> _pickSignImage() async {
-    final x = await ImagePicker().pickImage(source: ImageSource.gallery);
+    final x = await pickImageWithPermission(context,
+        source: ImageSource.gallery);
     if (x == null) return;
     final b = await x.readAsBytes();
     setState(() => signImage = b);
@@ -2277,13 +2279,14 @@ class _ProImageScanPdfState extends State<ProImageScanPdf> {
   }
 
   Future<void> _addCamera() async {
-    final x = await ImagePicker()
-        .pickImage(source: ImageSource.camera, imageQuality: 95);
+    final x = await pickImageWithPermission(context,
+        source: ImageSource.camera, imageQuality: 95);
     if (x != null) await _addImages([await x.readAsBytes()]);
   }
 
   Future<void> _addGallery() async {
-    final xs = await ImagePicker().pickMultiImage(imageQuality: 95);
+    final xs =
+        await pickMultiImageWithPermission(context, imageQuality: 95);
     final list = <Uint8List>[];
     for (final x in xs) {
       list.add(await x.readAsBytes());
@@ -2859,7 +2862,8 @@ class _ProTextToPdfState extends State<ProTextToPdf> {
   }
 
   Future<void> _addImageBlock() async {
-    final x = await ImagePicker().pickImage(source: ImageSource.gallery);
+    final x = await pickImageWithPermission(context,
+        source: ImageSource.gallery);
     if (x == null) return;
     final b = await x.readAsBytes();
     _pushHistory();

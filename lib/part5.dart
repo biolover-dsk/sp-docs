@@ -13,6 +13,7 @@ import 'package:syncfusion_flutter_pdf/pdf.dart';
 
 import 'errors.dart';
 import 'feedback.dart';
+import 'permissions.dart';
 import 'theme.dart';
 import 'utils.dart';
 
@@ -185,10 +186,10 @@ class ScanToPdf extends StatefulWidget {
 class _ScanToPdfState extends State<ScanToPdf> {
   final List<Uint8List> pages = [];
   bool busy = false;
-  final picker = ImagePicker();
 
   Future<void> addCamera() async {
-    final x = await picker.pickImage(source: ImageSource.camera);
+    final x = await pickImageWithPermission(context,
+        source: ImageSource.camera);
     if (x == null) return;
     final b = await x.readAsBytes();
     setState(() => pages.add(b));
@@ -198,7 +199,7 @@ class _ScanToPdfState extends State<ScanToPdf> {
   }
 
   Future<void> addGallery() async {
-    final xs = await picker.pickMultiImage();
+    final xs = await pickMultiImageWithPermission(context);
     for (final x in xs) {
       pages.add(await x.readAsBytes());
     }

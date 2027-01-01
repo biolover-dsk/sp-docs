@@ -14,6 +14,7 @@ import 'festival.dart'
 import 'office_reader.dart';
 import 'part6.dart' show Library;
 import 'part8.dart';
+import 'permissions.dart';
 import 'reader.dart';
 import 'resume.dart';
 import 'settings.dart';
@@ -59,6 +60,7 @@ class _MainShellState extends State<MainShell> {
   static const _defaultNickname = 'SHUBHAM KUMAWAT';
 
   static const _instagramUrl = 'https://ig.me/m/shubham.kumawat__';
+  static const _supportEmail = 'Shubhamkmwt68@gmail.com';
 
   final _scaffoldKey = GlobalKey<ScaffoldState>();
 
@@ -232,7 +234,8 @@ class _MainShellState extends State<MainShell> {
 
   Future<void> _pickPhoto() async {
     try {
-      final picked = await ImagePicker().pickImage(
+      final picked = await pickImageWithPermission(
+        context,
         source: ImageSource.gallery,
         imageQuality: 90,
       );
@@ -534,6 +537,16 @@ class _MainShellState extends State<MainShell> {
                 title: 'Instagram support',
                 subtitle: '@shubham.kumawat__',
                 onTap: () => _openSupportLink('Instagram', _instagramUrl),
+              ),
+              _drawerTile(
+                icon: Icons.email_outlined,
+                color: const Color(0xFF00A884),
+                title: 'Email support',
+                subtitle: _supportEmail,
+                onTap: () => _openSupportLink(
+                  'Email',
+                  'mailto:$_supportEmail?subject=SP%20Docs%20Pro%20support',
+                ),
               ),
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 24),

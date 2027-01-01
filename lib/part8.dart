@@ -16,6 +16,7 @@ import 'errors.dart';
 import 'feedback.dart';
 import 'festival.dart';
 import 'manual.dart';
+import 'permissions.dart';
 import 'phone_save.dart';
 import 'pin_lock.dart';
 import 'settings.dart';
@@ -173,6 +174,26 @@ class _SettingsPageState extends State<SettingsPage> {
             _tile('App lock', 'Open app with fingerprint / PIN',
                 AppSettings.appLockOn, AppSettings.setAppLock,
                 Icons.fingerprint),
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.lock_outline, color: kPrimary),
+                title: const Text('Permissions',
+                    style: TextStyle(
+                        fontWeight: FontWeight.w700, color: kInk)),
+                subtitle: const Text(
+                    'Camera, photos, files and storage access'),
+                trailing: const Icon(Icons.chevron_right, color: kMuted),
+                onTap: () {
+                  showActionFeedback(context, FeedbackKind.folder,
+                      big: false);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => const PermissionsPage()),
+                  );
+                },
+              ),
+            ),
             const SizedBox(height: 14),
             const StorageSection(),
             const SizedBox(height: 14),
@@ -779,7 +800,8 @@ class _OcrToolState extends State<OcrTool> {
 
   Future<void> _run(ImageSource source) async {
     try {
-      final picked = await ImagePicker().pickImage(source: source);
+      final picked =
+          await pickImageWithPermission(context, source: source);
       if (picked == null) return;
       setState(() => busy = true);
       showActionFeedback(context, FeedbackKind.scan, big: false);

@@ -52,6 +52,7 @@ import 'package:syncfusion_flutter_pdf/pdf.dart';
 import 'errors.dart';
 import 'feedback.dart';
 import 'office_reader.dart';
+import 'permissions.dart';
 import 'phone_save.dart';
 import 'reader/smooth_viewer.dart';
 import 'reader/thumbnails.dart';
@@ -3161,8 +3162,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (choice == 'blank') {
       await _insertPageFast(afterPage);
     } else {
-      final picked =
-          await ImagePicker().pickImage(source: ImageSource.gallery);
+      final picked = await pickImageWithPermission(context,
+          source: ImageSource.gallery);
       if (picked == null || !mounted) return;
       final bytes = await picked.readAsBytes();
       await _insertPageFast(afterPage, photo: bytes);
@@ -3173,8 +3174,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Future<void> _addImageToPage() async {
     _useEditLayout();
-    final picked =
-        await ImagePicker().pickImage(source: ImageSource.gallery);
+    final picked = await pickImageWithPermission(context,
+        source: ImageSource.gallery);
     if (picked == null || !mounted) return;
     final bytes = await picked.readAsBytes();
     _forceUndoPoint();

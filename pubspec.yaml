@@ -1,7 +1,7 @@
 name: pdf_tools
 description: "SP Docs Pro by SHUBHAM KUMAWAT - Convert, Edit, Manage PDFs"
 publish_to: 'none'
-version: 2.0.0+2
+version: 2.0.1+43
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
