@@ -478,7 +478,7 @@ class FestivalSettingsCard extends StatelessWidget{
       ValueListenableBuilder<bool>(valueListenable:AppSettings.festivalOn,builder:(_,on,__)=>SwitchListTile(
         secondary:const Icon(Icons.celebration,color:kPrimary),
         title:const Text('Festival theme',style:TextStyle(fontWeight:FontWeight.w700,color:kInk)),
-        subtitle:Text(on?'Festival wale din side-wall theme, popup aur ? details':'Band hai'),
+        subtitle:Text(on?'Festival wale din side-wall theme, popup aur ? details':'Off by default — turn on for festival themes'),
         value:on,onChanged:AppSettings.setFestival)),
       ValueListenableBuilder<FestivalKind?>(valueListenable:festivalPreview,builder:(_,preview,__){
         final f=preview==null?null:_f[preview];

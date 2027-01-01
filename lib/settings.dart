@@ -14,7 +14,9 @@ class AppSettings {
   static final hindi = ValueNotifier<bool>(false);
   static final appLockOn = ValueNotifier<bool>(false);
   static final darkMode = ValueNotifier<bool>(false);
-  static final festivalOn = ValueNotifier<bool>(true);
+  /// Festival theme is OFF by default; it turns on only when the user
+  /// switches it on in Settings (that choice is then saved).
+  static final festivalOn = ValueNotifier<bool>(false);
   static bool _loaded = false;
 
   static Future<void> load() async {
@@ -30,7 +32,7 @@ class AppSettings {
       hindi.value = false; // English UI (ignore any old saved value)
       appLockOn.value = p.getBool('appLock') ?? false;
       darkMode.value = p.getBool('darkMode') ?? false;
-      festivalOn.value = p.getBool('festivalTheme') ?? true;
+      festivalOn.value = p.getBool('festivalTheme') ?? false;
     } catch (_) {}
   }
 
