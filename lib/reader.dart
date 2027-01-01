@@ -4053,7 +4053,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
       return;
     }
     var index = 0, wpm = 300.0, chunk = 1, font = 34.0;
-    var playing = false;
+    // Auto-start: sheet khulte hi words chalne chahiye, Play dhundhna na pade.
+    var playing = true;
+    var started = false;
     Timer? timer;
     await showModalBottomSheet<void>(
       context: context,
@@ -4076,34 +4078,71 @@ class _ReaderScreenState extends State<ReaderScreen> {
             tick();
           });
         }
+        if (!started) {
+          started = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (ctx.mounted && playing) tick();
+          });
+        }
+        void toggle() {
+          setLocal(() => playing = !playing);
+          if (playing) {
+            tick();
+          } else {
+            timer?.cancel();
+          }
+        }
         final shown = words.skip(index.clamp(0, words.length - 1)).take(chunk).join(' ');
         return _sheet(ctx, 'Speed Reading', Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              height: 150, alignment: Alignment.center,
-              decoration: BoxDecoration(color: const Color(0xFFF7F3FF),
-                  borderRadius: BorderRadius.circular(20)),
-              child: Text(shown, textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: font, fontWeight: FontWeight.w800,
-                      color: kInk, fontFamilyFallback: kFontFallback)),
+            GestureDetector(
+              onTap: toggle,
+              child: Container(
+                height: 150, alignment: Alignment.center,
+                decoration: BoxDecoration(color: const Color(0xFFF7F3FF),
+                    borderRadius: BorderRadius.circular(20)),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Text(shown, textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: font, fontWeight: FontWeight.w800,
+                          color: kInk, fontFamilyFallback: kFontFallback)),
+                  const SizedBox(height: 6),
+                  Text(playing ? 'Chal raha hai · rokne ke liye tap karo'
+                      : 'Ruka hai · chalane ke liye tap karo',
+                      style: const TextStyle(color: kMuted, fontSize: 12.5)),
+                ]),
+              ),
             ),
             const SizedBox(height: 8),
             LinearProgressIndicator(
                 value: words.isEmpty ? 0 : (index + chunk) / words.length),
             Text('${index + 1} / ${words.length} words · ${wpm.round()} wpm'),
+            const SizedBox(height: 8),
+            // Bada, poori width ka Play/Pause — screen par turant dikhe.
+            SizedBox(
+              width: double.infinity, height: 58,
+              child: FilledButton.icon(
+                onPressed: toggle,
+                icon: Icon(playing ? Icons.pause_circle_filled
+                    : Icons.play_circle_filled, size: 30),
+                label: Text(playing ? 'Pause karo' : 'Play karo',
+                    style: const TextStyle(fontSize: 18,
+                        fontWeight: FontWeight.w800)),
+              ),
+            ),
             Row(mainAxisAlignment: MainAxisAlignment.center, children: [
               IconButton(icon: const Icon(Icons.replay),
-                  onPressed: () => setLocal(() => index = 0)),
+                  tooltip: 'Shuru se',
+                  onPressed: () {
+                    setLocal(() { index = 0; playing = true; });
+                    tick();
+                  }),
               IconButton(icon: const Icon(Icons.skip_previous),
+                  tooltip: 'Peeche',
                   onPressed: () => setLocal(() =>
                       index = (index - chunk * 5).clamp(0, words.length - 1))),
-              FilledButton.icon(
-                onPressed: () { setLocal(() => playing = !playing); tick(); },
-                icon: Icon(playing ? Icons.pause : Icons.play_arrow),
-                label: Text(playing ? 'Pause' : 'Play'),
-              ),
               IconButton(icon: const Icon(Icons.skip_next),
+                  tooltip: 'Aage',
                   onPressed: () => setLocal(() =>
                       index = (index + chunk * 5).clamp(0, words.length - 1))),
             ]),
