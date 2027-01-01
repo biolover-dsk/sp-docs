@@ -14,6 +14,7 @@ import 'package:syncfusion_flutter_pdf/pdf.dart';
 import 'errors.dart';
 import 'feedback.dart';
 import 'festival.dart';
+import 'manual.dart';
 import 'phone_save.dart';
 import 'pin_lock.dart';
 import 'settings.dart';
@@ -180,6 +181,29 @@ class _SettingsPageState extends State<SettingsPage> {
                 title: Text('Fully offline'),
                 subtitle: Text(
                     'All tools work without internet. OCR/TTS language data may download once.'),
+              ),
+            ),
+            const SizedBox(height: 14),
+            // Settings ke sabse neeche: App Manual (locked read-only,
+            // alag viewer me khulta hai, main reader me nahi).
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.menu_book, color: kPrimary),
+                title: const Text('App Manual',
+                    style: TextStyle(
+                        fontWeight: FontWeight.w700, color: kInk)),
+                subtitle: const Text(
+                    'Har feature ki guide, diagram ke saath · locked read-only'),
+                trailing: const Icon(Icons.lock, color: kMuted, size: 20),
+                onTap: () {
+                  showActionFeedback(context, FeedbackKind.folder,
+                      big: false);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => const AppManualPage()),
+                  );
+                },
               ),
             ),
             Padding(
