@@ -6,7 +6,9 @@ import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 import 'errors.dart';
+import 'fast_jobs.dart';
 import 'feedback.dart';
+import 'settings.dart';
 import 'theme.dart';
 import 'utils.dart';
 
@@ -277,11 +279,12 @@ class _SplitState extends State<Split> {
         // UI ko saans lene do, app atke nahi.
         await Future<void>.delayed(Duration.zero);
         if (part.pages.isEmpty) continue;
-        final src = PdfDocument(inputBytes: bytes!);
-        final out = PdfDocument();
-        copyPages(src, out, part.pages);
-        src.dispose();
-        final file = await writePdf(out, part.name.text);
+        progress.update(
+            'Making ${part.name.text} in background…',
+            totalPages == 0 ? null : donePages / totalPages);
+        final outBytes = await extractPagesFast(bytes!, part.pages,
+            watermark: AppSettings.watermarkOn.value);
+        final file = await writePdfBytes(outBytes, part.name.text);
         files.add(XFile(file.path));
         donePages += part.pages.length;
       }

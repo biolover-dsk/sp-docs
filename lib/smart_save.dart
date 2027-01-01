@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
@@ -14,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 
 import 'errors.dart';
+import 'fast_jobs.dart';
 import 'phone_save.dart';
 import 'feedback.dart';
 import 'settings.dart';
@@ -74,7 +76,7 @@ Future<Uint8List> buildSmartPdfBytes(
   bool watermark = false,
   String? password,
   double? compressStrength, // null = no compression, else 10..90
-  void Function(double progress, String status)? onProgress,
+  void Function(double? progress, String status)? onProgress,
   bool Function()? isCancelled,
 }) async {
   if (pdfBytes.isEmpty) throw 'Nothing to save (0 bytes)';
@@ -88,53 +90,37 @@ Future<Uint8List> buildSmartPdfBytes(
   }
   final target = _targetSize(pageSize);
   final rasterise = compressStrength != null && compressStrength > 30;
-  final PdfDocument out;
-  if (rasterise) {
-    out = await _rasterRebuild(
+  if (!rasterise) {
+    // Page resize / watermark / password / light compression in a
+    // background isolate with progress — UI never freezes.
+    onProgress?.call(null, 'Working in background…');
+    if (isCancelled?.call() == true) throw 'Cancelled';
+    final out = await smartTransformFast(
       pdfBytes,
-      dpi: _compressDpi(compressStrength),
-      quality: _compressQuality(compressStrength),
       target: target,
-      onProgress: onProgress,
-      isCancelled: isCancelled,
+      watermark: watermark,
+      password: password,
+      bestCompression: compressStrength != null,
     );
-  } else if (target != null) {
-    final src = PdfDocument(inputBytes: pdfBytes);
-    out = PdfDocument();
-    try {
-      for (var i = 0; i < src.pages.count; i++) {
-        if (isCancelled?.call() == true) throw 'Cancelled';
-        final page = src.pages[i];
-        final section = out.sections!.add();
-        section.pageSettings.size = target;
-        section.pageSettings.margins.all = 0;
-        final newPage = section.pages.add();
-        final scale = math.min(
-            target.width / page.size.width, target.height / page.size.height);
-        final w = page.size.width * scale;
-        final h = page.size.height * scale;
-        newPage.graphics.drawPdfTemplate(page.createTemplate(),
-            Offset((target.width - w) / 2, (target.height - h) / 2), Size(w, h));
-        onProgress?.call((i + 1) / src.pages.count, 'Resizing page ${i + 1}');
-      }
-    } finally {
-      src.dispose();
-    }
-  } else {
-    out = PdfDocument(inputBytes: pdfBytes);
+    onProgress?.call(1, 'Done');
+    return out;
   }
+  final out = await _rasterRebuild(
+    pdfBytes,
+    dpi: _compressDpi(compressStrength),
+    quality: _compressQuality(compressStrength),
+    target: target,
+    onProgress: onProgress,
+    isCancelled: isCancelled,
+  );
   try {
     if (watermark) await addWatermark(out);
-    if (compressStrength != null && !rasterise) {
-      out.compressionLevel = PdfCompressionLevel.best;
-    }
     if (password != null && password.isNotEmpty) {
       out.security.userPassword = password;
       out.security.ownerPassword = password;
       out.security.algorithm = PdfEncryptionAlgorithm.aesx256Bit;
     }
-    final bytes = await out.save();
-    return Uint8List.fromList(bytes);
+    return Uint8List.fromList(await out.save());
   } finally {
     out.dispose();
   }
@@ -145,7 +131,7 @@ Future<Uint8List> compressPdfBytes(
   Uint8List pdfBytes,
   double strength, {
   bool watermark = false,
-  void Function(double progress, String status)? onProgress,
+  void Function(double? progress, String status)? onProgress,
   bool Function()? isCancelled,
 }) =>
     buildSmartPdfBytes(pdfBytes,
@@ -154,12 +140,22 @@ Future<Uint8List> compressPdfBytes(
         onProgress: onProgress,
         isCancelled: isCancelled);
 
+(Uint8List, int, int)? _pngToJpgJob((Uint8List, int) args) {
+  final decoded = img.decodePng(args.$1);
+  if (decoded == null) return null;
+  return (
+    Uint8List.fromList(img.encodeJpg(decoded, quality: args.$2)),
+    decoded.width,
+    decoded.height
+  );
+}
+
 Future<PdfDocument> _rasterRebuild(
   Uint8List pdfBytes, {
   required double dpi,
   required int quality,
   Size? target,
-  void Function(double progress, String status)? onProgress,
+  void Function(double? progress, String status)? onProgress,
   bool Function()? isCancelled,
 }) async {
   final probe = PdfDocument(inputBytes: pdfBytes);
@@ -173,9 +169,11 @@ Future<PdfDocument> _rasterRebuild(
       out.dispose();
       throw 'Cancelled';
     }
-    final decoded = img.decodePng(await raster.toPng());
-    if (decoded != null) {
-      final jpg = img.encodeJpg(decoded, quality: quality);
+    final png = await raster.toPng();
+    final encoded = await compute(_pngToJpgJob, (png, quality));
+    if (encoded != null) {
+      final jpg = encoded.$1;
+      final decoded = (width: encoded.$2, height: encoded.$3);
       final pageSize = target ?? sizes[math.min(i, sizes.length - 1)];
       final section = out.sections!.add();
       section.pageSettings.size = pageSize;

@@ -178,6 +178,27 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
     }
   }
 
+  /// Auto-scroll: translate the live matrix, no page rebuild.
+  void scrollBy(double dy) {
+    if (!_controller.isReady) return;
+    final m = _controller.value.clone();
+    m.storage[13] -= dy;
+    _controller.goTo(m, duration: Duration.zero);
+  }
+
+  void zoomBy(double factor) {
+    if (!_controller.isReady) return;
+    final m = _controller.value.clone();
+    final zoom = (m.zoom * factor).clamp(_controller.minScale, _controller.maxScale);
+    final ratio = zoom / m.zoom;
+    m.storage[0] *= ratio;
+    m.storage[5] *= ratio;
+    m.storage[10] *= ratio;
+    _controller.goTo(m, duration: const Duration(milliseconds: 180));
+  }
+
+  void fitWidth() => goToPage(_badgePage.value - 1);
+
   Future<void> _goToPageDialog() async {
     final ctrl = TextEditingController(text: '${_badgePage.value}');
     final value = await showDialog<int>(
@@ -230,7 +251,7 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
             key: ValueKey(identityHashCode(widget.bytes)),
             controller: _controller,
             params: PdfViewerParams(
-              margin: 8,
+              margin: 6,
               panAxis: PanAxis.free,
               panEnabled: widget.interactionEnabled,
               // Zoom is pinch-only (two fingers); one finger pans/scrolls.
@@ -307,7 +328,7 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
                       ],
               backgroundColor: smoothBackground(widget.colorMode),
               // Cache caps: bounded memory on big PDFs (no OOM kill).
-              maxImageBytesCachedOnMemory: 80 * 1024 * 1024, // 80 MB
+              maxImageBytesCachedOnMemory: 128 * 1024 * 1024, // 128 MB: faster back-scroll
               // Render scale cap: one-pass renders stay <= 2000 px,
               // deeper zoom renders in tiles instead of one huge bitmap.
               onePassRenderingSizeThreshold: 2000,

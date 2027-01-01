@@ -1,7 +1,11 @@
+import 'dart:typed_data';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
+import 'errors.dart';
+import 'fast_jobs.dart';
 import 'feedback.dart';
+import 'settings.dart';
 import 'theme.dart';
 import 'utils.dart';
 
@@ -34,38 +38,34 @@ class _MergeState extends State<Merge> {
   Future<void> make() async {
     if (files.isEmpty) return;
     setState(() => busy = true);
+    final progress = ProgressBox()..show(context, 'Preparing files…');
     try {
-      final out = PdfDocument();
-      if (widget.images) {
-        for (final f in files) {
-          final bytes = await f.readAsBytes();
-          final page = out.pages.add();
-          final size = page.getClientSize();
-          page.graphics.drawImage(
-            PdfBitmap(bytes),
-            Rect.fromLTWH(24, 24, size.width - 48, size.height - 48),
-          );
-        }
-      } else {
-        for (final f in files) {
-          final bytes = await f.readAsBytes();
-          final src = PdfDocument(inputBytes: bytes);
-          copyPages(src, out, List.generate(src.pages.count, (i) => i));
-          src.dispose();
-        }
+      final allBytes = <Uint8List>[];
+      for (var i = 0; i < files.length; i++) {
+        progress.update('Reading file ${i + 1} of ${files.length}…',
+            files.isEmpty ? null : i / files.length);
+        allBytes.add(await files[i].readAsBytes());
       }
+      progress.update(
+          widget.images ? 'Making PDF in background…' : 'Merging in background…',
+          null);
+      // Heavy page copying off the UI thread: screen stays responsive.
+      final bytes = await mergePdfFast(allBytes,
+          images: widget.images,
+          watermark: AppSettings.watermarkOn.value);
+      progress.close(context);
       if (mounted) {
         showActionFeedback(
             context,
             widget.images ? FeedbackKind.success : FeedbackKind.merge,
             message: widget.images ? 'PDF created' : 'Merged');
-        await Future<void>.delayed(const Duration(milliseconds: 650));
-        if (mounted) {
-          await savePdf(context, out, widget.images ? 'images' : 'merged');
-        }
+        final file = await writePdfBytes(
+            bytes, widget.images ? 'images' : 'merged');
+        if (mounted) await saveFileFlow(context, file);
         if (mounted) showActionFeedback(context, FeedbackKind.save);
       }
     } catch (e) {
+      progress.close(context);
       if (mounted) {
         showActionFeedback(context, FeedbackKind.error);
         ScaffoldMessenger.of(context)

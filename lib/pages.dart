@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
+import 'fast_jobs.dart';
 import 'feedback.dart';
 import 'settings.dart';
 import 'theme.dart';
@@ -141,44 +142,23 @@ class _PagesToolState extends State<PagesTool> {
       progressLabel = 'Preparing pages…';
     });
     try {
-      // Let the progress UI paint before heavy work starts.
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      final src = PdfDocument(inputBytes: bytes!);
-      final out = PdfDocument();
-      await copyPagesRotatedChunked(src, out, keep, rotations,
-          onProgress: (v) {
-        if (mounted) {
-          setState(() {
-            progress = v * 0.7;
-            progressLabel =
-                'Copying page ${(v * keep.length).ceil()} of ${keep.length}…';
-          });
-        }
-      });
-      src.dispose();
-      if (AppSettings.watermarkOn.value) {
-        await addWatermarkChunked(out, onProgress: (v) {
-          if (mounted) {
-            setState(() {
-              progress = 0.7 + v * 0.2;
-              progressLabel = 'Adding watermark…';
-            });
-          }
-        });
-      }
+      // Heavy page copying + watermark in a background isolate;
+      // progress stays alive and the screen never freezes.
       if (mounted) {
         setState(() {
-          progress = 0.92;
-          progressLabel = 'Finishing file…';
+          progress = null;
+          progressLabel = 'Working in background… ${keep.length} pages';
         });
       }
-      await Future<void>.delayed(Duration.zero);
+      final outBytes = await extractPagesFast(bytes!, keep,
+          rotations: rotations,
+          watermark: AppSettings.watermarkOn.value);
       final name = switch (widget.mode) {
         PagesMode.manage => 'managed',
         PagesMode.deletePages => 'pages-deleted',
         PagesMode.rotate => 'rotated',
       };
-      final file = await writePdf(out, name, applyWatermark: false);
+      final file = await writePdfBytes(outBytes, name);
       if (!mounted) return;
       final kind = switch (widget.mode) {
         PagesMode.manage => FeedbackKind.success,

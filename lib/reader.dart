@@ -39,7 +39,7 @@ import 'dart:typed_data';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show MissingPluginException;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData, LogicalKeyboardKey, MissingPluginException;
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:image/image.dart' as img;
 import 'package:image_picker/image_picker.dart';
@@ -661,6 +661,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
   bool _reflowSelectable = false;
   int _splitA = 0;
   int _splitB = 1;
+  // 100-feature hub state (3-dot menu). Existing tools stay same.
+  String _filter = 'Normal';
+  double _contrast = 1, _saturation = 1, _warmth = 0;
+  bool _focusRuler = false, _guideLine = false, _tapZones = false;
+  bool _keyboardNav = true, _showStatsChip = true;
+  double _focusY = 0.45, _focusHeight = 96, _marginDim = 0;
+  DateTime _sessionStart = DateTime.now();
+  Timer? _eyeTimer;
+  final _scaffoldKey = GlobalKey<ScaffoldState>();
 
   // Controllers
   final _pageCtrl = PageController();
@@ -824,6 +833,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _textCache.clear();
     _thumbs?.dispose();
     _autoTimer?.cancel();
+    _eyeTimer?.cancel();
     _ttsStop = true;
     _smartTts.stop();
     _tts.stop();
@@ -1060,6 +1070,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
       final p = await SharedPreferences.getInstance();
       _keepScreenOn = p.getBool('reader_keep_on') ?? false;
       _brightness = p.getDouble('reader_brightness') ?? 1.0;
+      _filter = p.getString('reader_filter') ?? 'Normal';
+      _contrast = p.getDouble('reader_contrast') ?? 1;
+      _saturation = p.getDouble('reader_saturation') ?? 1;
+      _warmth = p.getDouble('reader_warmth') ?? 0;
+      _focusRuler = p.getBool('reader_focus') ?? false;
+      _guideLine = p.getBool('reader_guide') ?? false;
+      _tapZones = p.getBool('reader_tapzones') ?? false;
+      _autoSpeed = p.getDouble('reader_autospeed') ?? 40;
       final pos =
           widget.initialPage ?? p.getInt('reader_pos_$_fileKey') ?? 0;
       final raw = p.getString('reader_ann_$_fileKey');
@@ -1289,7 +1307,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     // as boxes between Hindi letters; drop those, keep real Devanagari
     // (shown with the bundled Noto Sans Devanagari fallback font).
     text = cleanExtractedText(text);
-    while (_textCache.length >= 60) {
+    while (_textCache.length >= 90) {
       _textCache.remove(_textCache.keys.first);
     }
     _textCache[orig] = text;
@@ -1318,7 +1336,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _rasterCache[key] = hit; // LRU touch
       return hit;
     }
-    while (_rasterCache.length >= 10) {
+    while (_rasterCache.length >= 14) {
       _rasterCache.remove(_rasterCache.keys.first);
     }
     final fut = () async {
@@ -1364,7 +1382,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   void _prefetchAround(int page) {
     final gen = ++_prefetchGen;
     Future<void>.delayed(const Duration(milliseconds: 300), () async {
-      for (final d in [1, -1]) {
+      for (final d in [1, 2, -1]) {
         if (!mounted || gen != _prefetchGen) return;
         final i = page + d;
         if (i < 0 || i >= _pageCount) continue;
@@ -2480,7 +2498,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final inset = _pageInset;
     return ListView.builder(
       controller: _scrollCtrl,
-      cacheExtent: 420, // ~half a page ahead only: less render/memory load
+      cacheExtent: 900, // faster scroll: next page ready before it arrives
       // Pen active or a page zoomed in: list cannot scroll, so only the
       // ink / the zoomed page pan moves.
       physics: (drawing || _listZoomed)
@@ -3628,16 +3646,34 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   void _startAutoScroll() {
+    if (_layout != _LayoutMode.smooth &&
+        _layout != _LayoutMode.continuous &&
+        _layout != _LayoutMode.autoScroll) {
+      _setLayout(_LayoutMode.smooth);
+    }
     _autoTimer?.cancel();
     setState(() => _autoPlaying = true);
-    _autoTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
-      if (!_scrollCtrl.hasClients) return;
-      final next = _scrollCtrl.offset + _autoSpeed * 0.05;
-      if (next >= _scrollCtrl.position.maxScrollExtent) {
-        _stopAutoScroll();
-        return;
+    var last = DateTime.now();
+    _autoTimer = Timer.periodic(const Duration(milliseconds: 16), (_) {
+      if (!mounted) return;
+      final now = DateTime.now();
+      final dt = now.difference(last).inMilliseconds / 1000;
+      last = now;
+      final dy = _autoSpeed * dt;
+      if (_layout == _LayoutMode.smooth) {
+        _smoothKey.currentState?.scrollBy(dy);
+        if (_current >= _pageCount - 1 && _autoSpeed > 120) {
+          // Near the end at high speed: keep gentle, user can pause.
+        }
+      } else if (_scrollCtrl.hasClients) {
+        final next = _scrollCtrl.offset + dy;
+        if (next >= _scrollCtrl.position.maxScrollExtent) {
+          _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
+          _stopAutoScroll();
+          return;
+        }
+        _scrollCtrl.jumpTo(next);
       }
-      _scrollCtrl.jumpTo(next);
     });
   }
 
@@ -3800,6 +3836,494 @@ class _ReaderScreenState extends State<ReaderScreen> {
         },
       ),
     );
+  }
+
+  // ----- 100 reader features (3-dot hub; existing tools unchanged) -----
+
+  Future<void> _saveFeaturePrefs() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString('reader_filter', _filter);
+      await p.setDouble('reader_contrast', _contrast);
+      await p.setDouble('reader_saturation', _saturation);
+      await p.setDouble('reader_warmth', _warmth);
+      await p.setBool('reader_focus', _focusRuler);
+      await p.setBool('reader_guide', _guideLine);
+      await p.setBool('reader_tapzones', _tapZones);
+      await p.setDouble('reader_autospeed', _autoSpeed);
+    } catch (_) {}
+  }
+
+  ColorFilter _featureFilter() {
+    // Preset matrix, then contrast/saturation/warmth adjustments.
+    var m = switch (_filter) {
+      'Paper' => <double>[1.02,0,0,0,8, 0,1.0,0,0,4, 0,0,0.92,0,-6, 0,0,0,1,0],
+      'Sepia+' => <double>[0.393,0.769,0.189,0,10, 0.349,0.686,0.168,0,5, 0.272,0.534,0.131,0,0, 0,0,0,1,0],
+      'Dark' => <double>[-0.88,0,0,0,228, 0,-0.88,0,0,228, 0,0,-0.84,0,238, 0,0,0,1,0],
+      'Night invert' => <double>[-1,0,0,0,255, 0,-1,0,0,255, 0,0,-1,0,255, 0,0,0,1,0],
+      'Grayscale' => <double>[0.299,0.587,0.114,0,0, 0.299,0.587,0.114,0,0, 0.299,0.587,0.114,0,0, 0,0,0,1,0],
+      'High contrast' => <double>[1.45,0,0,0,-58, 0,1.45,0,0,-58, 0,0,1.45,0,-58, 0,0,0,1,0],
+      'Soft contrast' => <double>[0.78,0,0,0,28, 0,0.78,0,0,28, 0,0,0.78,0,28, 0,0,0,1,0],
+      'Warm' => <double>[1.08,0,0,0,10, 0,1.0,0,0,2, 0,0,0.86,0,-12, 0,0,0,1,0],
+      'Cool' => <double>[0.9,0,0,0,-8, 0,0.98,0,0,0, 0,0,1.1,0,14, 0,0,0,1,0],
+      'Blue-light cut' => <double>[1.05,0,0,0,12, 0,0.96,0,0,4, 0,0,0.62,0,-20, 0,0,0,1,0],
+      'Amber' => <double>[1.05,0.12,0,0,16, 0.08,0.82,0,0,4, 0,0,0.45,0,-16, 0,0,0,1,0],
+      'Green tint' => <double>[0.86,0,0,0,0, 0,1.06,0,0,6, 0,0,0.88,0,0, 0,0,0,1,0],
+      'Rose' => <double>[1.08,0,0,0,10, 0,0.92,0,0,0, 0,0,0.96,0,4, 0,0,0,1,0],
+      'Cyan' => <double>[0.84,0,0,0,0, 0,1.04,0,0,6, 0,0,1.08,0,10, 0,0,0,1,0],
+      'Mono blue' => <double>[0.12,0.25,0.35,0,10, 0.1,0.3,0.45,0,20, 0.15,0.4,0.75,0,55, 0,0,0,1,0],
+      _ => <double>[1,0,0,0,0, 0,1,0,0,0, 0,0,1,0,0, 0,0,0,1,0],
+    };
+    final c = _contrast, sat = _saturation, warm = _warmth * 24;
+    final lumR = 0.299 * (1 - sat), lumG = 0.587 * (1 - sat), lumB = 0.114 * (1 - sat);
+    final adj = <double>[
+      (lumR + sat) * c, lumG * c, lumB * c, 0, (1 - c) * 128 + warm,
+      lumR * c, (lumG + sat) * c, lumB * c, 0, (1 - c) * 128,
+      lumR * c, lumG * c, (lumB + sat) * c, 0, (1 - c) * 128 - warm,
+      0, 0, 0, 1, 0,
+    ];
+    final out = List<double>.filled(20, 0);
+    for (var row = 0; row < 4; row++) {
+      for (var col = 0; col < 5; col++) {
+        var v = col == 4 ? adj[row * 5 + 4] : 0.0;
+        for (var k = 0; k < 4; k++) {
+          v += adj[row * 5 + k] * m[k * 5 + col];
+        }
+        out[row * 5 + col] = v;
+      }
+    }
+    return ColorFilter.matrix(out);
+  }
+
+  List<Widget> _featureOverlays(bool hasDoc) {
+    if (!hasDoc) return const [];
+    return [
+      if (_marginDim > 0)
+        Positioned.fill(child: IgnorePointer(child: Row(children: [
+          Container(width: 26, color: Colors.black.withValues(alpha: _marginDim)),
+          const Spacer(),
+          Container(width: 26, color: Colors.black.withValues(alpha: _marginDim)),
+        ]))),
+      if (_focusRuler)
+        Positioned.fill(child: LayoutBuilder(builder: (ctx, box) {
+          final top = (box.maxHeight * _focusY - _focusHeight / 2).clamp(0.0, box.maxHeight);
+          return Stack(children: [
+            Positioned(left: 0, right: 0, top: 0, height: top,
+                child: IgnorePointer(child: Container(color: Colors.black.withValues(alpha: 0.42)))),
+            Positioned(left: 0, right: 0, top: top + _focusHeight, bottom: 0,
+                child: IgnorePointer(child: Container(color: Colors.black.withValues(alpha: 0.42)))),
+            Positioned(left: 0, right: 0, top: top, height: _focusHeight,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onVerticalDragUpdate: (d) => setState(() =>
+                      _focusY = (_focusY + d.delta.dy / box.maxHeight).clamp(0.05, 0.95)),
+                  child: Container(decoration: BoxDecoration(
+                    border: Border.symmetric(horizontal: BorderSide(color: kPrimary.withValues(alpha: 0.65), width: 2)),
+                  )),
+                )),
+          ]);
+        })),
+      if (_guideLine)
+        Positioned.fill(child: LayoutBuilder(builder: (ctx, box) => Stack(children: [
+              Positioned(left: 0, right: 0, top: box.maxHeight * _focusY,
+                  child: IgnorePointer(child: Container(height: 2.5, color: const Color(0xFFF15BB5)))),
+            ]))),
+      if (_tapZones && _tool == _Tool.none && !_editMode)
+        Positioned.fill(child: Row(children: [
+          Expanded(child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: () { if (_current > 0) _jumpTo(_current - 1); })),
+          Expanded(child: GestureDetector(
+              behavior: HitTestBehavior.translucent, onTap: _toggleChrome)),
+          Expanded(child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: () { if (_current < _pageCount - 1) _jumpTo(_current + 1); })),
+        ])),
+      if (_showStatsChip && _chromeShown)
+        Positioned(
+          left: 12, bottom: 12,
+          child: IgnorePointer(child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.5),
+                borderRadius: BorderRadius.circular(99)),
+            child: Text(
+              '${(_progress * 100).round()}% · ${_pageCount - _current - 1} pages left · ~${((_pageCount - _current - 1) * 2)} min',
+              style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w700),
+            ),
+          )),
+        ),
+    ];
+  }
+
+  void _setTool(_Tool tool, {Color? color, double? size}) {
+    _useEditLayout();
+    setState(() {
+      _editMode = true;
+      _tool = tool;
+      if (color != null) _inkColor = color;
+      if (size != null) _inkSize = size;
+      _clearSelection();
+    });
+  }
+
+  Future<void> _copyPageText() async {
+    final text = _pageText(_current).trim();
+    if (text.isEmpty) {
+      _toast(context, 'No extractable text on this page');
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: text));
+    if (mounted) _toast(context, 'Page text copied');
+  }
+
+  Future<void> _dictionaryPrompt() async {
+    final ctrl = TextEditingController();
+    final word = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Dictionary'),
+        content: TextField(controller: ctrl, autofocus: true,
+            decoration: const InputDecoration(hintText: 'Type a word')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('Meaning')),
+        ],
+      ),
+    );
+    if (word != null && word.trim().isNotEmpty && mounted) _wordPopup(word.trim());
+  }
+
+  Future<void> _readingStats() async {
+    final progress = ProgressBox()..show(context, 'Counting words in background…');
+    try {
+      final words = _bytes == null
+          ? <String>[]
+          : await compute(_extractWordsJob, (_bytes!, 0, _pageCount - 1));
+      progress.close(context);
+      if (!mounted) return;
+      final mins = DateTime.now().difference(_sessionStart).inMinutes;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Reading stats'),
+          content: Text(
+            'Pages: $_pageCount\nCurrent page: ${_current + 1} (${(_progress * 100).round()}%)\n'
+            'Words (extractable): ${words.length}\n'
+            'Estimated reading time: ${(words.length / 180).ceil()} min at 180 wpm\n'
+            'This session: $mins min\nBookmarks: ${_bookmarks.length} · Notes: ${_notes.length}',
+            style: const TextStyle(height: 1.55),
+          ),
+          actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+        ),
+      );
+    } catch (e) {
+      progress.close(context);
+      if (mounted) await showError(context, e);
+    }
+  }
+
+  void _eyeRest(int minutes) {
+    _eyeTimer?.cancel();
+    if (minutes <= 0) {
+      _toast(context, 'Eye-rest reminder off');
+      return;
+    }
+    _eyeTimer = Timer(Duration(minutes: minutes), () {
+      if (mounted) _toast(context, 'Eye rest: 20 seconds door dekho');
+    });
+    _toast(context, 'Eye-rest reminder: $minutes min');
+  }
+
+  Future<void> _speedReading() async {
+    if (_bytes == null) return;
+    final progress = ProgressBox()..show(context, 'Preparing speed reading…');
+    List<String> words;
+    try {
+      words = await compute(
+          _extractWordsJob, (_bytes!, _current, _pageCount - 1));
+    } catch (e) {
+      progress.close(context);
+      if (mounted) await showError(context, e);
+      return;
+    }
+    progress.close(context);
+    if (!mounted) return;
+    if (words.isEmpty) {
+      _toast(context, 'No extractable text — scanned page ho sakta hai');
+      return;
+    }
+    var index = 0, wpm = 300.0, chunk = 1, font = 34.0;
+    var playing = false;
+    Timer? timer;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: _sheetShape,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setLocal) {
+        void tick() {
+          timer?.cancel();
+          if (!playing) return;
+          timer = Timer(
+              Duration(milliseconds: (60000 / wpm * chunk).round()), () {
+            if (!ctx.mounted) return;
+            setLocal(() {
+              index += chunk;
+              if (index >= words.length) {
+                index = words.length - chunk;
+                playing = false;
+              }
+            });
+            tick();
+          });
+        }
+        final shown = words.skip(index.clamp(0, words.length - 1)).take(chunk).join(' ');
+        return _sheet(ctx, 'Speed Reading', Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              height: 150, alignment: Alignment.center,
+              decoration: BoxDecoration(color: const Color(0xFFF7F3FF),
+                  borderRadius: BorderRadius.circular(20)),
+              child: Text(shown, textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: font, fontWeight: FontWeight.w800,
+                      color: kInk, fontFamilyFallback: kFontFallback)),
+            ),
+            const SizedBox(height: 8),
+            LinearProgressIndicator(
+                value: words.isEmpty ? 0 : (index + chunk) / words.length),
+            Text('${index + 1} / ${words.length} words · ${wpm.round()} wpm'),
+            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              IconButton(icon: const Icon(Icons.replay),
+                  onPressed: () => setLocal(() => index = 0)),
+              IconButton(icon: const Icon(Icons.skip_previous),
+                  onPressed: () => setLocal(() =>
+                      index = (index - chunk * 5).clamp(0, words.length - 1))),
+              FilledButton.icon(
+                onPressed: () { setLocal(() => playing = !playing); tick(); },
+                icon: Icon(playing ? Icons.pause : Icons.play_arrow),
+                label: Text(playing ? 'Pause' : 'Play'),
+              ),
+              IconButton(icon: const Icon(Icons.skip_next),
+                  onPressed: () => setLocal(() =>
+                      index = (index + chunk * 5).clamp(0, words.length - 1))),
+            ]),
+            Row(children: [
+              const Text('WPM'),
+              Expanded(child: Slider(value: wpm, min: 100, max: 1000, divisions: 45,
+                  label: '${wpm.round()}',
+                  onChanged: (v) { setLocal(() => wpm = v); tick(); })),
+              Text('${wpm.round()}'),
+            ]),
+            Wrap(spacing: 8, children: [
+              for (final c in [1, 2, 3, 5])
+                ChoiceChip(label: Text('$c word${c > 1 ? 's' : ''}'),
+                    selected: chunk == c,
+                    onSelected: (_) { setLocal(() => chunk = c); tick(); }),
+              for (final f in [26.0, 34.0, 44.0])
+                ChoiceChip(label: Text('${f.round()}pt'), selected: font == f,
+                    onSelected: (_) => setLocal(() => font = f)),
+            ]),
+            const SizedBox(height: 10),
+          ],
+        ));
+      }),
+    );
+    timer?.cancel();
+  }
+
+  Future<void> _featureHub() async {
+    var query = '';
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: _sheetShape,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setLocal) {
+        final features = _readerFeatures();
+        final shown = query.trim().isEmpty
+            ? features
+            : features.where((f) =>
+                '${f.$1} ${f.$2}'.toLowerCase().contains(query.toLowerCase())).toList();
+        final groups = <String, List<(String, String, IconData, VoidCallback)>>{};
+        for (final f in shown) {
+          groups.putIfAbsent(f.$1, () => []).add(f);
+        }
+        return _sheet(ctx, '100 Reader Features', SizedBox(
+          height: MediaQuery.of(ctx).size.height * 0.78,
+          child: Column(children: [
+            TextField(
+              decoration: const InputDecoration(
+                  prefixIcon: Icon(Icons.search),
+                  hintText: 'Search feature… (mode, scroll, focus)'),
+              onChanged: (v) => setLocal(() => query = v),
+            ),
+            const SizedBox(height: 6),
+            Text('${features.length} features · purane tools same to same',
+                style: const TextStyle(color: kMuted, fontSize: 12.5)),
+            Expanded(child: ListView(children: [
+              _featureSliders(setLocal),
+              for (final entry in groups.entries)
+                ExpansionTile(
+                  initiallyExpanded: query.isNotEmpty,
+                  title: Text('${entry.key} (${entry.value.length})',
+                      style: const TextStyle(fontWeight: FontWeight.w800)),
+                  children: [
+                    for (final f in entry.value)
+                      ListTile(
+                        dense: true,
+                        leading: Icon(f.$3, color: kPrimary),
+                        title: Text(f.$2),
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          f.$4();
+                        },
+                      ),
+                  ],
+                ),
+            ])),
+          ]),
+        ));
+      }),
+    );
+  }
+
+  Widget _featureSliders(void Function(VoidCallback) setLocal) {
+    Widget slider(String label, double value, double min, double max,
+            ValueChanged<double> onChanged) =>
+        Row(children: [
+          SizedBox(width: 92, child: Text(label)),
+          Expanded(child: Slider(value: value.clamp(min, max), min: min, max: max,
+              onChanged: (v) { setState(() => onChanged(v)); setLocal(() {}); _saveFeaturePrefs(); })),
+          Text(value.toStringAsFixed(2)),
+        ]);
+    return Column(children: [
+      slider('Contrast', _contrast, 0.6, 1.6, (v) => _contrast = v),
+      slider('Saturation', _saturation, 0, 1.8, (v) => _saturation = v),
+      slider('Warmth', _warmth, -1, 1, (v) => _warmth = v),
+      slider('Auto-scroll', _autoSpeed, 5, 300, (v) => _autoSpeed = v),
+      slider('Focus height', _focusHeight, 48, 220, (v) => _focusHeight = v),
+      slider('Margin dim', _marginDim, 0, 0.8, (v) => _marginDim = v),
+      slider('Brightness', _brightness, 0.3, 1, (v) => _brightness = v),
+    ]);
+  }
+
+  List<(String, String, IconData, VoidCallback)> _readerFeatures() {
+    void filter(String name) {
+      setState(() => _filter = name);
+      _saveFeaturePrefs();
+      _toast(context, '$name mode');
+    }
+    void layout(_LayoutMode mode, String label) {
+      _setLayout(mode);
+      _toast(context, label);
+    }
+    void autoAt(double speed) {
+      setState(() => _autoSpeed = speed);
+      _saveFeaturePrefs();
+      _startAutoScroll();
+    }
+    final list = <(String, String, IconData, VoidCallback)>[];
+    void add(String group, String title, IconData icon, VoidCallback action) =>
+        list.add((group, title, icon, action));
+
+    // Modes & filters (16)
+    for (final name in ['Normal', 'Paper', 'Sepia+', 'Dark', 'Night invert',
+        'Grayscale', 'High contrast', 'Soft contrast', 'Warm', 'Cool',
+        'Blue-light cut', 'Amber', 'Green tint', 'Rose', 'Cyan', 'Mono blue']) {
+      add('Modes & filters', '$name mode', Icons.palette_outlined, () => filter(name));
+    }
+    // Layouts & navigation (16)
+    add('Layouts & navigation', 'Smooth scroll layout', Icons.bolt, () => layout(_LayoutMode.smooth, 'Smooth scroll'));
+    add('Layouts & navigation', 'Single page layout', Icons.description, () => layout(_LayoutMode.single, 'Single page'));
+    add('Layouts & navigation', 'Continuous scroll layout', Icons.view_day, () => layout(_LayoutMode.continuous, 'Continuous'));
+    add('Layouts & navigation', 'Two-page spread', Icons.book, () => layout(_LayoutMode.twoPage, 'Two-page'));
+    add('Layouts & navigation', 'Auto-scroll layout', Icons.play_circle_outline, () { layout(_LayoutMode.autoScroll, 'Auto-scroll'); _startAutoScroll(); });
+    add('Layouts & navigation', 'Text reflow layout', Icons.text_fields, () => layout(_LayoutMode.reflow, 'Reflow'));
+    add('Layouts & navigation', 'Split screen layout', Icons.vertical_split, () => layout(_LayoutMode.split, 'Split screen'));
+    add('Layouts & navigation', 'Go to page', Icons.numbers, _pageJumpDialog);
+    add('Layouts & navigation', 'First page', Icons.first_page, () => _jumpTo(0));
+    add('Layouts & navigation', 'Last page', Icons.last_page, () => _jumpTo(_pageCount - 1));
+    add('Layouts & navigation', 'Previous page', Icons.chevron_left, () { if (_current > 0) _jumpTo(_current - 1); });
+    add('Layouts & navigation', 'Next page', Icons.chevron_right, () { if (_current < _pageCount - 1) _jumpTo(_current + 1); });
+    add('Layouts & navigation', 'Zoom in', Icons.zoom_in, () => _smoothKey.currentState?.zoomBy(1.25));
+    add('Layouts & navigation', 'Zoom out', Icons.zoom_out, () => _smoothKey.currentState?.zoomBy(0.8));
+    add('Layouts & navigation', 'Fit width', Icons.fit_screen, () => _smoothKey.currentState?.fitWidth());
+    add('Layouts & navigation', 'Thumbnails / Contents / Bookmarks', Icons.grid_view,
+        () => _scaffoldKey.currentState?.openDrawer());
+    // Reading aids (16)
+    add('Reading aids', 'Auto-scroll slow (20 px/s)', Icons.play_arrow, () => autoAt(20));
+    add('Reading aids', 'Auto-scroll normal (40 px/s)', Icons.play_arrow, () => autoAt(40));
+    add('Reading aids', 'Auto-scroll fast (80 px/s)', Icons.fast_forward, () => autoAt(80));
+    add('Reading aids', 'Auto-scroll very fast (140 px/s)', Icons.fast_forward, () => autoAt(140));
+    add('Reading aids', 'Auto-scroll ultra (220 px/s)', Icons.rocket_launch, () => autoAt(220));
+    add('Reading aids', 'Pause auto-scroll', Icons.pause_circle, _stopAutoScroll);
+    add('Reading aids', 'Speed Reading (RSVP)', Icons.speed, _speedReading);
+    add('Reading aids', 'Focus ruler on/off', Icons.horizontal_rule, () { setState(() => _focusRuler = !_focusRuler); _saveFeaturePrefs(); });
+    add('Reading aids', 'Reading guide line on/off', Icons.linear_scale, () { setState(() => _guideLine = !_guideLine); _saveFeaturePrefs(); });
+    add('Reading aids', 'Tap zones (left/centre/right)', Icons.touch_app, () { setState(() => _tapZones = !_tapZones); _saveFeaturePrefs(); });
+    add('Reading aids', 'Keyboard navigation on/off', Icons.keyboard, () => setState(() => _keyboardNav = !_keyboardNav));
+    add('Reading aids', 'Progress + time-left chip', Icons.timelapse, () => setState(() => _showStatsChip = !_showStatsChip));
+    add('Reading aids', 'Reading stats + word count', Icons.bar_chart, _readingStats);
+    add('Reading aids', 'Eye-rest reminder 20 min', Icons.visibility, () => _eyeRest(20));
+    add('Reading aids', 'Eye-rest reminder off', Icons.visibility_off, () => _eyeRest(0));
+    add('Reading aids', 'Immersive (hide/show tools)', Icons.fullscreen, _toggleChrome);
+    // Search, text & language (14)
+    add('Search, text & language', 'Search in PDF', Icons.search, _searchSheet);
+    add('Search, text & language', 'Read aloud (auto Hindi/English)', Icons.volume_up, _ttsSheet);
+    add('Search, text & language', 'Copy this page text', Icons.copy, _copyPageText);
+    add('Search, text & language', 'Dictionary (offline)', Icons.menu_book, _dictionaryPrompt);
+    add('Search, text & language', 'Reflow bigger text', Icons.text_increase, () { layout(_LayoutMode.reflow, 'Reflow'); setState(() => _reflowFont = (_reflowFont + 2).clamp(13, 32)); });
+    add('Search, text & language', 'Reflow smaller text', Icons.text_decrease, () { layout(_LayoutMode.reflow, 'Reflow'); setState(() => _reflowFont = (_reflowFont - 2).clamp(13, 32)); });
+    add('Search, text & language', 'Reflow selectable text', Icons.select_all, () { layout(_LayoutMode.reflow, 'Reflow'); setState(() => _reflowSelectable = true); });
+    add('Search, text & language', 'Reflow tap-a-word meaning', Icons.touch_app, () { layout(_LayoutMode.reflow, 'Reflow'); setState(() => _reflowSelectable = false); });
+    add('Search, text & language', 'Contents / outline', Icons.toc, () => _scaffoldKey.currentState?.openDrawer());
+    add('Search, text & language', 'File information', Icons.info_outline, _fileInfo);
+    add('Search, text & language', 'Open another PDF', Icons.folder_open, _pickPdf);
+    add('Search, text & language', 'Share PDF', Icons.share, _share);
+    add('Search, text & language', 'Print PDF', Icons.print, _print);
+    add('Search, text & language', 'Reader settings', Icons.tune, _settingsSheet);
+    // Annotate & bookmarks (14)
+    add('Annotate & bookmarks', 'Pen (blue)', Icons.edit, () => _setTool(_Tool.pen, color: const Color(0xFF066CFF)));
+    add('Annotate & bookmarks', 'Pen (red)', Icons.edit, () => _setTool(_Tool.pen, color: const Color(0xFFE63946)));
+    add('Annotate & bookmarks', 'Highlighter (yellow)', Icons.highlight, () => _setTool(_Tool.highlighter, color: const Color(0xFFFFD60A), size: 14));
+    add('Annotate & bookmarks', 'Highlighter (green)', Icons.highlight, () => _setTool(_Tool.highlighter, color: const Color(0xFF7BF1A8), size: 14));
+    add('Annotate & bookmarks', 'Underline tool', Icons.format_underlined, () => _setTool(_Tool.underline));
+    add('Annotate & bookmarks', 'Strikethrough tool', Icons.strikethrough_s, () => _setTool(_Tool.strikethrough));
+    add('Annotate & bookmarks', 'Box / rectangle', Icons.crop_square, () => _setTool(_Tool.rect));
+    add('Annotate & bookmarks', 'Circle tool', Icons.circle_outlined, () => _setTool(_Tool.circle));
+    add('Annotate & bookmarks', 'Line tool', Icons.horizontal_rule, () => _setTool(_Tool.line));
+    add('Annotate & bookmarks', 'Arrow tool', Icons.arrow_forward, () => _setTool(_Tool.arrow));
+    add('Annotate & bookmarks', 'Sticky note', Icons.sticky_note_2_outlined, () => _setTool(_Tool.sticky));
+    add('Annotate & bookmarks', 'Eraser', Icons.cleaning_services_outlined, () => _setTool(_Tool.eraser));
+    add('Annotate & bookmarks', 'Bookmark this page (tagged)', Icons.bookmark_border, _addBookmark);
+    add('Annotate & bookmarks', 'Undo / Redo edits', Icons.undo, () { if (_undoStack.isNotEmpty) { _undo(); } else if (_redoStack.isNotEmpty) { _redo(); } });
+    // Page & document (14)
+    add('Page & document', 'Add blank/photo page', Icons.note_add_outlined, () => _insertPageMenu(_current));
+    add('Page & document', 'Add photo on this page', Icons.add_photo_alternate_outlined, _addImageToPage);
+    add('Page & document', 'Rotate this page', Icons.rotate_right, _rotateCurrentPage);
+    add('Page & document', 'Crop this page (visual)', Icons.crop, _cropPageDialog);
+    add('Page & document', 'Save (Original / Copy)', Icons.save, _saveDialog);
+    add('Page & document', 'Back to reading (book)', Icons.menu_book, _exitToReading);
+    add('Page & document', 'Edit mode on this page', Icons.draw, () { _useEditLayout(); setState(() => _editMode = true); });
+    add('Page & document', 'Thin pen (2)', Icons.edit, () => _setTool(_Tool.pen, size: 2));
+    add('Page & document', 'Thick pen (12)', Icons.edit, () => _setTool(_Tool.pen, size: 12));
+    add('Page & document', 'Split: same page both sides', Icons.vertical_split, () { setState(() { _splitA = _current; _splitB = _current; }); layout(_LayoutMode.split, 'Split'); });
+    add('Page & document', 'Split: this + next page', Icons.vertical_split, () { setState(() { _splitA = _current; _splitB = math.min(_current + 1, _pageCount - 1); }); layout(_LayoutMode.split, 'Split'); });
+    add('Page & document', 'Resume position saved', Icons.bookmark_added, () { _persistPosition(); _toast(context, 'Position saved: page ${_current + 1}'); });
+    add('Page & document', 'Session timer reset', Icons.timer_outlined, () { _sessionStart = DateTime.now(); _toast(context, 'Session timer reset'); });
+    add('Page & document', 'Reset filters', Icons.restart_alt, () { setState(() { _filter = 'Normal'; _contrast = 1; _saturation = 1; _warmth = 0; _marginDim = 0; }); _saveFeaturePrefs(); });
+    // Performance & accessibility (10)
+    add('Performance & accessibility', 'Prefetch next pages', Icons.bolt, () { _prefetchAround(_current); _toast(context, 'Next pages prefetch ho rahe hain'); });
+    add('Performance & accessibility', 'Clear page cache', Icons.cleaning_services, () { _rasterCache.clear(); _toast(context, 'Page cache cleared'); });
+    add('Performance & accessibility', 'Clear text cache', Icons.text_snippet_outlined, () { _textCache.clear(); _toast(context, 'Text cache cleared'); });
+    add('Performance & accessibility', 'Cache status', Icons.storage, () => _toast(context, 'Page cache ${_rasterCache.length} · Text cache ${_textCache.length} pages'));
+    add('Performance & accessibility', 'Brightness low', Icons.brightness_low, () => setState(() => _brightness = 0.55));
+    add('Performance & accessibility', 'Brightness full', Icons.brightness_high, () => setState(() => _brightness = 1));
+    add('Performance & accessibility', 'Keep screen on (preference)', Icons.screen_lock_portrait, () async { setState(() => _keepScreenOn = !_keepScreenOn); final p = await SharedPreferences.getInstance(); await p.setBool('reader_keep_on', _keepScreenOn); });
+    add('Performance & accessibility', 'Large reflow text (24)', Icons.format_size, () { layout(_LayoutMode.reflow, 'Reflow'); setState(() => _reflowFont = 24); });
+    add('Performance & accessibility', 'Focus ruler narrow', Icons.horizontal_rule, () => setState(() { _focusRuler = true; _focusHeight = 56; }));
+    add('Performance & accessibility', 'Focus ruler wide', Icons.horizontal_rule, () => setState(() { _focusRuler = true; _focusHeight = 170; }));
+    assert(list.length == 100, 'Reader features must be exactly 100, got ${list.length}');
+    return list;
   }
 
   // ----- drawer: thumbnails / contents / bookmarks -----
@@ -4718,6 +5242,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         if (!didPop) _handleBack();
       },
       child: Scaffold(
+        key: _scaffoldKey,
         drawer: hasDoc ? _drawer() : null,
         appBar: !_chromeShown
             ? null
@@ -4780,6 +5305,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 7),
                 onSelected: (v) {
                   switch (v) {
+                    case 'features':
+                      _featureHub();
+                      break;
+                    case 'speedread':
+                      _speedReading();
+                      break;
+                    case 'autoscroll':
+                      _autoPlaying ? _stopAutoScroll() : _startAutoScroll();
+                      break;
+                    case 'focus':
+                      setState(() => _focusRuler = !_focusRuler);
+                      _saveFeaturePrefs();
+                      break;
                     case 'bookmark':
                       _addBookmark();
                       break;
@@ -4807,6 +5345,27 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   }
                 },
                 itemBuilder: (_) => const [
+                  PopupMenuItem(
+                      value: 'features',
+                      child: ListTile(
+                          leading: Icon(Icons.auto_awesome),
+                          title: Text('100 Reader Features'))),
+                  PopupMenuItem(
+                      value: 'speedread',
+                      child: ListTile(
+                          leading: Icon(Icons.speed),
+                          title: Text('Speed Reading'))),
+                  PopupMenuItem(
+                      value: 'autoscroll',
+                      child: ListTile(
+                          leading: Icon(Icons.play_circle_outline),
+                          title: Text('Auto-scroll on/off'))),
+                  PopupMenuItem(
+                      value: 'focus',
+                      child: ListTile(
+                          leading: Icon(Icons.horizontal_rule),
+                          title: Text('Focus ruler on/off'))),
+                  PopupMenuDivider(),
                   PopupMenuItem(
                       value: 'bookmark',
                       child: ListTile(
@@ -4866,7 +5425,42 @@ class _ReaderScreenState extends State<ReaderScreen> {
         body: PastelBackground(
           child: Stack(
             children: [
-              Positioned.fill(child: _body()),
+              Positioned.fill(
+                child: Focus(
+                  autofocus: true,
+                  onKeyEvent: (node, event) {
+                    if (!_keyboardNav || event is! KeyDownEvent) {
+                      return KeyEventResult.ignored;
+                    }
+                    final k = event.logicalKey;
+                    if (k == LogicalKeyboardKey.arrowRight ||
+                        k == LogicalKeyboardKey.pageDown ||
+                        k == LogicalKeyboardKey.space) {
+                      if (_current < _pageCount - 1) _jumpTo(_current + 1);
+                      return KeyEventResult.handled;
+                    }
+                    if (k == LogicalKeyboardKey.arrowLeft ||
+                        k == LogicalKeyboardKey.pageUp) {
+                      if (_current > 0) _jumpTo(_current - 1);
+                      return KeyEventResult.handled;
+                    }
+                    if (k == LogicalKeyboardKey.home) {
+                      _jumpTo(0);
+                      return KeyEventResult.handled;
+                    }
+                    if (k == LogicalKeyboardKey.end) {
+                      _jumpTo(_pageCount - 1);
+                      return KeyEventResult.handled;
+                    }
+                    return KeyEventResult.ignored;
+                  },
+                  child: ColorFiltered(
+                    colorFilter: _featureFilter(),
+                    child: _body(),
+                  ),
+                ),
+              ),
+              ..._featureOverlays(hasDoc),
               if (_brightness < 0.999)
                 Positioned.fill(
                   child: IgnorePointer(
@@ -4905,7 +5499,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (_layout == _LayoutMode.autoScroll)
+                    if (_layout == _LayoutMode.autoScroll || _autoPlaying)
                       Container(
                         margin: const EdgeInsets.fromLTRB(12, 6, 12, 0),
                         padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -4928,14 +5522,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
                             const Text('Speed'),
                             Expanded(
                               child: Slider(
-                                value: _autoSpeed,
-                                min: 10,
-                                max: 160,
-                                divisions: 30,
-                                onChanged: (v) =>
-                                    setState(() => _autoSpeed = v),
+                                value: _autoSpeed.clamp(5, 300),
+                                min: 5,
+                                max: 300,
+                                divisions: 59,
+                                label: '${_autoSpeed.round()} px/s',
+                                onChanged: (v) {
+                                  setState(() => _autoSpeed = v);
+                                  _saveFeaturePrefs();
+                                },
                               ),
                             ),
+                            Text('${_autoSpeed.round()}'),
                           ],
                         ),
                       ),
@@ -5064,6 +5662,25 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
 /// Background job: insert ONE blank/photo page into the existing PDF.
 /// No whole-document rebuild, so this stays fast on big scans.
+
+/// Background isolate: extract words for speed reading / stats.
+List<String> _extractWordsJob((Uint8List, int, int) args) {
+  final doc = PdfDocument(inputBytes: args.$1);
+  try {
+    final start = args.$2.clamp(0, doc.pages.count - 1);
+    final end = args.$3.clamp(start, doc.pages.count - 1);
+    final text = PdfTextExtractor(doc)
+        .extractText(startPageIndex: start, endPageIndex: end);
+    return cleanExtractedText(text)
+        .split(RegExp(r'\s+'))
+        .where((w) => w.trim().isNotEmpty)
+        .take(60000)
+        .toList();
+  } finally {
+    doc.dispose();
+  }
+}
+
 Future<Uint8List> _insertPageJob(Map<String, dynamic> job) async {
   final src = job['src'] as Uint8List;
   final index = (job['index'] as num).toInt();

@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:path_provider/path_provider.dart';
@@ -120,6 +121,13 @@ Future<File> writePdf(PdfDocument doc, String name,
   }
   final bytes = await doc.save();
   doc.dispose();
+  final dir = await getApplicationDocumentsDirectory();
+  final file = File('${dir.path}/${safeName(name)}.pdf');
+  await file.writeAsBytes(bytes, flush: true);
+  return file;
+}
+
+Future<File> writePdfBytes(Uint8List bytes, String name) async {
   final dir = await getApplicationDocumentsDirectory();
   final file = File('${dir.path}/${safeName(name)}.pdf');
   await file.writeAsBytes(bytes, flush: true);

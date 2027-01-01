@@ -26,81 +26,67 @@ import 'utils.dart';
 
 // ---------------------------------------------------------------- model
 
+
+class SlideRun {
+  String text; double size; bool bold, italic, underline;
+  Color color; String? font; double baseline;
+  SlideRun(this.text,{this.size=18,this.bold=false,this.italic=false,this.underline=false,this.color=const Color(0xFF000000),this.font,this.baseline=0});
+  SlideRun copy()=>SlideRun(text,size:size,bold:bold,italic:italic,underline:underline,color:color,font:font,baseline:baseline);
+}
+class SlidePara {
+  List<SlideRun> runs; TextAlign align; int level; String bullet;
+  double lineSpacing, spaceBefore, spaceAfter, indent;
+  SlidePara(this.runs,{this.align=TextAlign.left,this.level=0,this.bullet='',this.lineSpacing=1,this.spaceBefore=0,this.spaceAfter=0,this.indent=0});
+  SlidePara copy()=>SlidePara(runs.map((e)=>e.copy()).toList(),align:align,level:level,bullet:bullet,lineSpacing:lineSpacing,spaceBefore:spaceBefore,spaceAfter:spaceAfter,indent:indent);
+  String get text=>runs.map((e)=>e.text).join();
+}
+class SlideCell {
+  List<SlidePara> paras; Color? fill; double colSpan,rowSpan;
+  SlideCell(this.paras,{this.fill,this.colSpan=1,this.rowSpan=1});
+  SlideCell copy()=>SlideCell(paras.map((e)=>e.copy()).toList(),fill:fill,colSpan:colSpan,rowSpan:rowSpan);
+}
 class SlideEl {
-  int id;
-  String type; // text | image | shape | table
-  double x, y, w, h; // fractions of slide size
-  String text;
-  Uint8List? image;
-  String? mediaPath;
-  Color fill;
-  Color textColor;
-  String shape; // rect roundRect ellipse triangle rightArrow star5 line
-  double fontSize;
-  bool bold;
-  TextAlign align;
-  bool isNew;
-  SlideEl({
-    required this.id,
-    required this.type,
-    required this.x,
-    required this.y,
-    required this.w,
-    required this.h,
-    this.text = '',
-    this.image,
-    this.mediaPath,
-    this.fill = const Color(0xFF5B8DEF),
-    this.textColor = const Color(0xFF2D2440),
-    this.shape = 'rect',
-    this.fontSize = 24,
-    this.bold = false,
-    this.align = TextAlign.left,
-    this.isNew = false,
-  });
-  SlideEl copy() => SlideEl(
-        id: id, type: type, x: x, y: y, w: w, h: h, text: text,
-        image: image, mediaPath: mediaPath, fill: fill,
-        textColor: textColor, shape: shape, fontSize: fontSize,
-        bold: bold, align: align, isNew: isNew,
-      );
+  int id; String type; double x,y,w,h; String text; Uint8List? image; String? mediaPath;
+  Color fill; Color textColor; String shape; double fontSize; bool bold; TextAlign align; bool isNew;
+  List<SlidePara> paras; List<Color> gradient; List<double> gradientStops; bool hasFill;
+  Color? lineColor; double lineWidth; double rotation; bool flipH,flipV; double opacity;
+  double cropL,cropT,cropR,cropB; String anchor; double insetL,insetT,insetR,insetB;
+  List<List<SlideCell>> table; List<double> colWidths,rowHeights; bool placeholder;
+  SlideEl({required this.id,required this.type,required this.x,required this.y,required this.w,required this.h,
+    this.text='',this.image,this.mediaPath,this.fill=const Color(0xFF5B8DEF),this.textColor=const Color(0xFF2D2440),
+    this.shape='rect',this.fontSize=24,this.bold=false,this.align=TextAlign.left,this.isNew=false,
+    List<SlidePara>? paras,this.gradient=const [],this.gradientStops=const [],this.hasFill=false,
+    this.lineColor,this.lineWidth=0,this.rotation=0,this.flipH=false,this.flipV=false,this.opacity=1,
+    this.cropL=0,this.cropT=0,this.cropR=0,this.cropB=0,this.anchor='t',
+    this.insetL=9.14,this.insetT=4.57,this.insetR=9.14,this.insetB=4.57,
+    this.table=const [],this.colWidths=const [],this.rowHeights=const [],this.placeholder=false}) : paras=paras??[];
+  SlideEl copy()=>SlideEl(id:id,type:type,x:x,y:y,w:w,h:h,text:text,image:image,mediaPath:mediaPath,fill:fill,
+    textColor:textColor,shape:shape,fontSize:fontSize,bold:bold,align:align,isNew:isNew,
+    paras:paras.map((e)=>e.copy()).toList(),gradient:List.of(gradient),gradientStops:List.of(gradientStops),
+    hasFill:hasFill,lineColor:lineColor,lineWidth:lineWidth,rotation:rotation,flipH:flipH,flipV:flipV,opacity:opacity,
+    cropL:cropL,cropT:cropT,cropR:cropR,cropB:cropB,anchor:anchor,insetL:insetL,insetT:insetT,insetR:insetR,insetB:insetB,
+    table:table.map((r)=>r.map((c)=>c.copy()).toList()).toList(),colWidths:List.of(colWidths),rowHeights:List.of(rowHeights),placeholder:placeholder);
 }
-
 class DeckSlide {
-  List<SlideEl> elements;
-  Color bg;
-  String notes;
-  String transition; // none fade push wipe split zoom dissolve
-  String animation; // none fade fly zoom
-  String? sourcePath; // ppt/slides/slideN.xml in the original package
-  String? notesPath;
-  bool cloneOfSource;
-  final Set<int> deletedIds = {};
-  DeckSlide({
-    required this.elements,
-    this.bg = Colors.white,
-    this.notes = '',
-    this.transition = 'none',
-    this.animation = 'none',
-    this.sourcePath,
-    this.notesPath,
-    this.cloneOfSource = false,
-  });
-  DeckSlide copy({bool clone = false}) => DeckSlide(
-        elements: elements.map((e) => e.copy()).toList(),
-        bg: bg, notes: notes, transition: transition,
-        animation: animation, sourcePath: sourcePath,
-        notesPath: clone ? null : notesPath,
-        cloneOfSource: clone || cloneOfSource,
-      )..deletedIds.addAll(deletedIds);
+  List<SlideEl> elements; List<SlideEl> bgElements; Color bg; List<Color> bgGradient; Uint8List? bgImage;
+  String notes; String transition; String animation; String? sourcePath; String? notesPath; bool cloneOfSource;
+  final Set<int> deletedIds={};
+  DeckSlide({required this.elements,List<SlideEl>? bgElements,this.bg=Colors.white,this.bgGradient=const [],this.bgImage,
+    this.notes='',this.transition='none',this.animation='none',this.sourcePath,this.notesPath,this.cloneOfSource=false})
+    : bgElements=bgElements??[];
+  DeckSlide copy({bool clone=false})=>DeckSlide(elements:elements.map((e)=>e.copy()).toList(),
+    bgElements:bgElements.map((e)=>e.copy()).toList(),bg:bg,bgGradient:List.of(bgGradient),bgImage:bgImage,
+    notes:notes,transition:transition,animation:animation,sourcePath:sourcePath,
+    notesPath:clone?null:notesPath,cloneOfSource:clone||cloneOfSource)..deletedIds.addAll(deletedIds);
 }
-
 class Deck {
   double widthEmu, heightEmu;
   List<DeckSlide> slides;
   Map<String, List<int>> entries; // original package, edited on export
   Deck(this.widthEmu, this.heightEmu, this.slides, this.entries);
   double get aspect => widthEmu / heightEmu;
+  double get widthInches => widthEmu / 914400;
+  double get heightInches => heightEmu / 914400;
 }
 
 // ---------------------------------------------------------------- helpers
@@ -177,23 +163,240 @@ Uint8List _zipBytes(Map<String, List<int>> entries) {
 }
 
 // ---------------------------------------------------------------- PPTX parse
+// Exact-canvas parser: slide size from presentation.xml, every element at
+// its EMU position, theme/layout/master inheritance for background,
+// placeholder geometry, fonts and colours. No reflow anywhere.
 
-Deck parseDeck(Uint8List bytes) {
+class _Theme {
+  final Map<String, Color> colors = {};
+  final Map<String, String> clrMap = {};
+  String majorFont = 'Calibri Light';
+  String minorFont = 'Calibri';
+}
+
+class _Ctx {
+  final Map<String, List<int>> entries;
+  final double wEmu, hEmu;
+  final _Theme theme = _Theme();
+  _Ctx(this.entries, this.wEmu, this.hEmu);
+}
+
+XmlElement? _child(XmlElement? e, String name) => e?.getElement(name);
+List<XmlElement> _children(XmlElement? e, String name) =>
+    e?.findElements(name).toList() ?? const [];
+double _num(String? v, double fallback) => double.tryParse(v ?? '') ?? fallback;
+
+Color _transformColor(Color c, XmlElement el) {
+  var r = c.r, g = c.g, b = c.b, a = c.a;
+  for (final t in el.childElements) {
+    final v = _num(t.getAttribute('val'), 100000) / 100000;
+    switch (t.name.local) {
+      case 'alpha': a = v.clamp(0, 1);
+      case 'tint': r += (1 - r) * v; g += (1 - g) * v; b += (1 - b) * v;
+      case 'shade': r *= v; g *= v; b *= v;
+      case 'lumMod': r *= v; g *= v; b *= v;
+      case 'lumOff':
+        r += v; g += v; b += v;
+      case 'satMod':
+        final gray = 0.299 * r + 0.587 * g + 0.114 * b;
+        r = gray + (r - gray) * v; g = gray + (g - gray) * v; b = gray + (b - gray) * v;
+    }
+  }
+  return Color.from(alpha: a.clamp(0, 1), red: r.clamp(0, 1), green: g.clamp(0, 1), blue: b.clamp(0, 1));
+}
+
+Color? _colorOf(_Ctx ctx, XmlElement? parent) {
+  if (parent == null) return null;
+  for (final el in parent.childElements) {
+    Color? base;
+    switch (el.name.local) {
+      case 'srgbClr': base = _colorFromHex(el.getAttribute('val'), Colors.black);
+      case 'sysClr': base = _colorFromHex(el.getAttribute('lastClr'), Colors.black);
+      case 'schemeClr':
+        var key = el.getAttribute('val') ?? '';
+        key = ctx.theme.clrMap[key] ?? key;
+        base = ctx.theme.colors[key];
+      case 'prstClr':
+        base = const {'black': Colors.black, 'white': Colors.white, 'red': Colors.red,
+          'blue': Colors.blue, 'green': Colors.green, 'yellow': Colors.yellow,
+          'gray': Colors.grey, 'grey': Colors.grey}[el.getAttribute('val')];
+    }
+    if (base != null) return _transformColor(base, el);
+  }
+  return null;
+}
+
+({Color? color, List<Color> gradient, List<double> stops, Uint8List? image, bool none})
+    _fillOf(_Ctx ctx, XmlElement? spPr, Map<String, String> rels, String folder) {
+  const empty = (color: null, gradient: <Color>[], stops: <double>[], image: null, none: false);
+  if (spPr == null) return empty;
+  if (_child(spPr, 'a:noFill') != null) {
+    return (color: null, gradient: const [], stops: const [], image: null, none: true);
+  }
+  final solid = _child(spPr, 'a:solidFill');
+  if (solid != null) {
+    return (color: _colorOf(ctx, solid), gradient: const [], stops: const [], image: null, none: false);
+  }
+  final grad = _child(spPr, 'a:gradFill');
+  if (grad != null) {
+    final colors = <Color>[]; final stops = <double>[];
+    for (final gs in grad.findAllElements('a:gs')) {
+      final c = _colorOf(ctx, gs);
+      if (c != null) { colors.add(c); stops.add(_num(gs.getAttribute('pos'), 0) / 100000); }
+    }
+    if (colors.length == 1) colors.add(colors.first);
+    return (color: colors.firstOrNull, gradient: colors, stops: stops, image: null, none: false);
+  }
+  final blip = _child(spPr, 'a:blipFill')?.findAllElements('a:blip').firstOrNull;
+  final embed = blip?.getAttribute('r:embed');
+  final target = embed == null ? null : rels[embed];
+  final bytes = target == null ? null : ctx.entries[_resolve(folder, target)];
+  if (bytes != null) {
+    return (color: null, gradient: const [], stops: const [], image: Uint8List.fromList(bytes), none: false);
+  }
+  final patt = _child(spPr, 'a:pattFill');
+  if (patt != null) {
+    return (color: _colorOf(ctx, _child(patt, 'a:bgClr')) ?? _colorOf(ctx, _child(patt, 'a:fgClr')),
+        gradient: const [], stops: const [], image: null, none: false);
+  }
+  return empty;
+}
+
+String _fontOf(_Ctx ctx, XmlElement? rPr, String? fallback) {
+  var face = _child(rPr, 'a:latin')?.getAttribute('typeface') ??
+      _child(rPr, 'a:ea')?.getAttribute('typeface') ??
+      _child(rPr, 'a:cs')?.getAttribute('typeface') ??
+      _child(rPr, 'a:sym')?.getAttribute('typeface');
+  face ??= fallback;
+  if (face == null || face.isEmpty) return ctx.theme.minorFont;
+  if (face.startsWith('+mj')) return ctx.theme.majorFont;
+  if (face.startsWith('+mn')) return ctx.theme.minorFont;
+  return face;
+}
+
+/// Default run style from a defRPr / lstStyle level.
+({double? size, bool? bold, bool? italic, Color? color, String? font}) _defStyle(
+    _Ctx ctx, XmlElement? defRPr) {
+  if (defRPr == null) return (size: null, bold: null, italic: null, color: null, font: null);
+  final sz = double.tryParse(defRPr.getAttribute('sz') ?? '');
+  return (
+    size: sz == null ? null : sz / 100,
+    bold: defRPr.getAttribute('b') == null ? null : defRPr.getAttribute('b') == '1',
+    italic: defRPr.getAttribute('i') == null ? null : defRPr.getAttribute('i') == '1',
+    color: _colorOf(ctx, _child(defRPr, 'a:solidFill')),
+    font: _fontOf(ctx, defRPr, null),
+  );
+}
+
+XmlElement? _levelStyle(XmlElement? lstStyle, int level) =>
+    _child(lstStyle, 'a:lvl${level + 1}pPr');
+
+List<SlidePara> _parasOf(_Ctx ctx, XmlElement? txBody,
+    {XmlElement? inheritLst, double fontScale = 1}) {
+  if (txBody == null) return [];
+  final ownLst = _child(txBody, 'a:lstStyle');
+  final out = <SlidePara>[];
+  var autoNum = 0;
+  for (final p in _children(txBody, 'a:p')) {
+    final pPr = _child(p, 'a:pPr');
+    final level = int.tryParse(pPr?.getAttribute('lvl') ?? '') ?? 0;
+    final lvlPr = _levelStyle(ownLst, level) ?? _levelStyle(inheritLst, level);
+    final align = switch (pPr?.getAttribute('algn') ?? lvlPr?.getAttribute('algn')) {
+      'ctr' => TextAlign.center,
+      'r' => TextAlign.right,
+      'just' || 'dist' => TextAlign.justify,
+      _ => TextAlign.left,
+    };
+    double spacing(String tag, double fallback) {
+      final el = _child(pPr, tag) ?? _child(lvlPr, tag);
+      final pts = _child(el, 'a:spcPts')?.getAttribute('val');
+      if (pts != null) return _num(pts, 0) / 100;
+      final pct = _child(el, 'a:spcPct')?.getAttribute('val');
+      if (pct != null) return _num(pct, 0) / 1000;
+      return fallback;
+    }
+    final lnPct = _child(_child(pPr, 'a:lnSpc') ?? _child(lvlPr, 'a:lnSpc'), 'a:spcPct')
+        ?.getAttribute('val');
+    final lnPts = _child(_child(pPr, 'a:lnSpc') ?? _child(lvlPr, 'a:lnSpc'), 'a:spcPts')
+        ?.getAttribute('val');
+    var bullet = '';
+    final buNone = _child(pPr, 'a:buNone') ?? _child(lvlPr, 'a:buNone');
+    final buChar = _child(pPr, 'a:buChar') ?? _child(lvlPr, 'a:buChar');
+    final buAuto = _child(pPr, 'a:buAutoNum') ?? _child(lvlPr, 'a:buAutoNum');
+    if (buNone == null && buChar != null) bullet = buChar.getAttribute('char') ?? '•';
+    if (buNone == null && buAuto != null) bullet = '${++autoNum}.';
+    final def = _defStyle(ctx, _child(pPr, 'a:defRPr') ?? _child(lvlPr, 'a:defRPr'));
+    final runs = <SlideRun>[];
+    for (final node in p.childElements) {
+      if (node.name.local == 'br') {
+        runs.add(SlideRun('\n', size: (def.size ?? 18) * fontScale));
+        continue;
+      }
+      if (node.name.local != 'r' && node.name.local != 'fld') continue;
+      final text = _child(node, 'a:t')?.innerText ?? '';
+      if (text.isEmpty) continue;
+      final rPr = _child(node, 'a:rPr');
+      final sz = double.tryParse(rPr?.getAttribute('sz') ?? '');
+      runs.add(SlideRun(
+        text,
+        size: (sz == null ? (def.size ?? 18) : sz / 100) * fontScale,
+        bold: rPr?.getAttribute('b') == null ? (def.bold ?? false) : rPr!.getAttribute('b') == '1',
+        italic: rPr?.getAttribute('i') == null ? (def.italic ?? false) : rPr!.getAttribute('i') == '1',
+        underline: (rPr?.getAttribute('u') ?? 'none') != 'none',
+        color: _colorOf(ctx, _child(rPr, 'a:solidFill')) ?? def.color ?? Colors.black,
+        font: _fontOf(ctx, rPr, def.font),
+        baseline: _num(rPr?.getAttribute('baseline'), 0) / 100000,
+      ));
+    }
+    out.add(SlidePara(
+      runs,
+      align: align,
+      level: level,
+      bullet: bullet,
+      lineSpacing: lnPct != null
+          ? _num(lnPct, 100000) / 100000
+          : (lnPts != null ? 1.0 : 1.0),
+      spaceBefore: spacing('a:spcBef', 0),
+      spaceAfter: spacing('a:spcAft', 0),
+      indent: _num(pPr?.getAttribute('marL') ?? lvlPr?.getAttribute('marL'), 0) / 12700,
+    ));
+  }
+  while (out.isNotEmpty && out.last.text.trim().isEmpty && out.length > 1) {
+    out.removeLast();
+  }
+  return out;
+}
+
+class _Inherited {
+  final Map<String, XmlElement> placeholders = {}; // type/idx -> sp
+  final List<SlideEl> bgElements = [];
+  XmlElement? bg;
+  Map<String, String> bgRels = {};
+  String bgFolder = 'ppt/slides';
+  XmlElement? titleStyle, bodyStyle, otherStyle;
+}
+
+String _phKey(XmlElement sp) {
+  final ph = sp.findAllElements('p:ph').firstOrNull;
+  if (ph == null) return '';
+  return '${ph.getAttribute('type') ?? 'body'}:${ph.getAttribute('idx') ?? ''}';
+}
+
+Deck parseDeck(Uint8List bytes, {bool keepEntries = true}) {
   final entries = _entriesOf(bytes);
   final presXml = _textOf(entries, 'ppt/presentation.xml');
   if (presXml == null) throw 'This does not look like a valid PowerPoint (.pptx) file';
-  var widthEmu = 12192000.0, heightEmu = 6858000.0; // 13.33 x 7.5 in
+  var widthEmu = 12192000.0, heightEmu = 6858000.0;
   final sz = RegExp(r'<p:sldSz[^>]*cx="(\d+)"[^>]*cy="(\d+)"').firstMatch(presXml);
   if (sz != null) {
     widthEmu = double.parse(sz.group(1)!);
     heightEmu = double.parse(sz.group(2)!);
   }
-  // Slide order from presentation.xml + its rels (not file numbering).
+  final ctx = _Ctx(entries, widthEmu, heightEmu);
   final presRels = _relsOf(entries, 'ppt/_rels/presentation.xml.rels');
   var slidePaths = <String>[];
   final lst = RegExp(r'<p:sldIdLst>(.*?)</p:sldIdLst>', dotAll: true)
-      .firstMatch(presXml)
-      ?.group(1);
+      .firstMatch(presXml)?.group(1);
   if (lst != null) {
     for (final m in RegExp(r'r:id="([^"]+)"').allMatches(lst)) {
       final target = presRels[m.group(1)];
@@ -204,32 +407,143 @@ Deck parseDeck(Uint8List bytes) {
     slidePaths = entries.keys
         .where((n) => RegExp(r'^ppt/slides/slide\d+\.xml$').hasMatch(n))
         .toList()
-      ..sort();
+      ..sort((a, b) => int.parse(RegExp(r'(\d+)').firstMatch(a.split('/').last)!.group(1)!)
+          .compareTo(int.parse(RegExp(r'(\d+)').firstMatch(b.split('/').last)!.group(1)!)));
   }
-  final slides = [
-    for (final path in slidePaths)
-      _parseSlide(entries, path, widthEmu, heightEmu)
-  ];
-  if (slides.isEmpty) {
-    slides.add(DeckSlide(elements: []));
-  }
-  return Deck(widthEmu, heightEmu, slides, entries);
+  final slides = [for (final path in slidePaths) _parseSlide(ctx, path)];
+  if (slides.isEmpty) slides.add(DeckSlide(elements: []));
+  return Deck(widthEmu, heightEmu, slides, keepEntries ? entries : {});
 }
 
-DeckSlide _parseSlide(Map<String, List<int>> entries, String path,
-    double widthEmu, double heightEmu) {
-  final xmlText = _textOf(entries, path) ?? '';
+void _loadTheme(_Ctx ctx, String? themePath, XmlElement? masterDoc) {
+  final xml = themePath == null ? null : _textOf(ctx.entries, themePath);
+  if (xml != null) {
+    try {
+      final doc = XmlDocument.parse(xml);
+      final scheme = doc.findAllElements('a:clrScheme').firstOrNull;
+      if (scheme != null) {
+        for (final el in scheme.childElements) {
+          final c = _colorOf(ctx, el);
+          if (c != null) ctx.theme.colors[el.name.local] = c;
+        }
+      }
+      final major = doc.findAllElements('a:majorFont').firstOrNull;
+      final minor = doc.findAllElements('a:minorFont').firstOrNull;
+      ctx.theme.majorFont =
+          _child(major, 'a:latin')?.getAttribute('typeface') ?? ctx.theme.majorFont;
+      ctx.theme.minorFont =
+          _child(minor, 'a:latin')?.getAttribute('typeface') ?? ctx.theme.minorFont;
+    } catch (_) {}
+  }
+  final clrMap = masterDoc?.findAllElements('p:clrMap').firstOrNull;
+  if (clrMap != null) {
+    for (final a in clrMap.attributes) {
+      ctx.theme.clrMap[a.name.local] = a.value;
+    }
+  }
+}
+
+_Inherited _inherited(_Ctx ctx, Map<String, String> slideRels) {
+  final inh = _Inherited();
+  String? layoutPath, masterPath, themePath;
+  for (final t in slideRels.values) {
+    final r = _resolve('ppt/slides', t);
+    if (r.startsWith('ppt/slideLayouts/')) layoutPath = r;
+  }
+  Map<String, String> layoutRels = {};
+  if (layoutPath != null) {
+    layoutRels = _relsOf(ctx.entries,
+        'ppt/slideLayouts/_rels/${layoutPath.split('/').last}.rels');
+    for (final t in layoutRels.values) {
+      final r = _resolve('ppt/slideLayouts', t);
+      if (r.startsWith('ppt/slideMasters/')) masterPath = r;
+    }
+  }
+  Map<String, String> masterRels = {};
+  XmlElement? masterDoc;
+  if (masterPath != null) {
+    masterRels = _relsOf(ctx.entries,
+        'ppt/slideMasters/_rels/${masterPath.split('/').last}.rels');
+    for (final t in masterRels.values) {
+      final r = _resolve('ppt/slideMasters', t);
+      if (r.startsWith('ppt/theme/')) themePath = r;
+    }
+    final mx = _textOf(ctx.entries, masterPath);
+    if (mx != null) masterDoc = XmlDocument.parse(mx).rootElement;
+  }
+  if (themePath == null) {
+    themePath = ctx.entries.keys
+        .where((n) => n.startsWith('ppt/theme/') && n.endsWith('.xml'))
+        .firstOrNull;
+  }
+  _loadTheme(ctx, themePath, masterDoc);
+
+  void absorb(String? path, Map<String, String> rels, String folder,
+      {required bool isMaster}) {
+    if (path == null) return;
+    final xml = _textOf(ctx.entries, path);
+    if (xml == null) return;
+    final doc = XmlDocument.parse(xml);
+    final bg = doc.findAllElements('p:bg').firstOrNull;
+    if (bg != null && inh.bg == null) {
+      inh.bg = bg; inh.bgRels = rels; inh.bgFolder = folder;
+    }
+    if (isMaster) {
+      final tx = doc.findAllElements('p:txStyles').firstOrNull;
+      inh.titleStyle = _child(tx, 'p:titleStyle');
+      inh.bodyStyle = _child(tx, 'p:bodyStyle');
+      inh.otherStyle = _child(tx, 'p:otherStyle');
+    }
+    final tree = doc.findAllElements('p:spTree').firstOrNull;
+    if (tree == null) return;
+    for (final node in tree.childElements) {
+      final key = _phKey(node);
+      if (key.isNotEmpty) {
+        inh.placeholders.putIfAbsent(key, () => node);
+        inh.placeholders.putIfAbsent(key.split(':').first, () => node);
+      } else {
+        // Master/layout decoration (waves, logos, bars) sits behind slides.
+        final els = <SlideEl>[];
+        _collect(ctx, node, rels, folder, inh, els, const _Xform.identity());
+        inh.bgElements.addAll(els);
+      }
+    }
+  }
+
+  // Layout first (closer), then master fills the gaps.
+  absorb(layoutPath, layoutRels, 'ppt/slideLayouts', isMaster: false);
+  final layoutBg = inh.bg, layoutBgRels = inh.bgRels, layoutBgFolder = inh.bgFolder;
+  absorb(masterPath, masterRels, 'ppt/slideMasters', isMaster: true);
+  if (layoutBg != null) {
+    inh.bg = layoutBg; inh.bgRels = layoutBgRels; inh.bgFolder = layoutBgFolder;
+  }
+  return inh;
+}
+
+class _Xform {
+  final double x, y, sx, sy;
+  const _Xform(this.x, this.y, this.sx, this.sy);
+  const _Xform.identity() : x = 0, y = 0, sx = 1, sy = 1;
+}
+
+DeckSlide _parseSlide(_Ctx ctx, String path) {
+  final xmlText = _textOf(ctx.entries, path) ?? '';
   final doc = XmlDocument.parse(xmlText);
-  final rels = _relsOf(
-      entries, 'ppt/slides/_rels/${path.split('/').last}.rels');
+  final rels = _relsOf(ctx.entries, 'ppt/slides/_rels/${path.split('/').last}.rels');
+  final inh = _inherited(ctx, rels);
+
   var bg = Colors.white;
-  final bgClr = doc
-      .findAllElements('p:bg')
-      .firstOrNull
-      ?.findAllElements('a:srgbClr')
-      .firstOrNull
-      ?.getAttribute('val');
-  if (bgClr != null) bg = _colorFromHex(bgClr, bg);
+  var bgGradient = <Color>[];
+  Uint8List? bgImage;
+  final bgEl = doc.findAllElements('p:bg').firstOrNull ?? inh.bg;
+  if (bgEl != null) {
+    final own = doc.findAllElements('p:bg').firstOrNull != null;
+    final fill = _fillOf(ctx, _child(bgEl, 'p:bgPr') ?? bgEl,
+        own ? rels : inh.bgRels, own ? 'ppt/slides' : inh.bgFolder);
+    bg = fill.color ?? bg;
+    bgGradient = fill.gradient;
+    bgImage = fill.image;
+  }
   var transition = 'none';
   final tr = doc.findAllElements('p:transition').firstOrNull;
   if (tr != null && tr.childElements.isNotEmpty) {
@@ -239,34 +553,34 @@ DeckSlide _parseSlide(Map<String, List<int>> entries, String path,
   final spTree = doc.findAllElements('p:spTree').firstOrNull;
   if (spTree != null) {
     for (final node in spTree.childElements) {
-      _collectElements(node, entries, rels, widthEmu, heightEmu, elements);
+      _collect(ctx, node, rels, 'ppt/slides', inh, elements, const _Xform.identity());
     }
   }
-  // Speaker notes.
   var notes = '';
   String? notesPath;
   for (final entry in rels.entries) {
     final target = _resolve('ppt/slides', entry.value);
     if (target.startsWith('ppt/notesSlides/')) {
       notesPath = target;
-      final nXml = _textOf(entries, target);
+      final nXml = _textOf(ctx.entries, target);
       if (nXml != null) {
         final nDoc = XmlDocument.parse(nXml);
         final bodies = nDoc.findAllElements('p:txBody').toList();
-        // Last text body is the notes placeholder (first is slide image).
         if (bodies.isNotEmpty) {
           notes = bodies.last
               .findAllElements('a:p')
               .map((p) => p.findAllElements('a:t').map((t) => t.innerText).join())
-              .join('\n')
-              .trim();
+              .join('\n').trim();
         }
       }
     }
   }
   return DeckSlide(
     elements: elements,
+    bgElements: inh.bgElements,
     bg: bg,
+    bgGradient: bgGradient,
+    bgImage: bgImage,
     notes: notes,
     transition: transition,
     sourcePath: path,
@@ -274,116 +588,165 @@ DeckSlide _parseSlide(Map<String, List<int>> entries, String path,
   );
 }
 
-void _collectElements(
-  XmlElement node,
-  Map<String, List<int>> entries,
-  Map<String, String> rels,
-  double widthEmu,
-  double heightEmu,
-  List<SlideEl> out,
-) {
+void _collect(_Ctx ctx, XmlElement node, Map<String, String> rels, String folder,
+    _Inherited inh, List<SlideEl> out, _Xform xf) {
   final local = node.name.local;
   if (local == 'grpSp') {
+    final grpPr = _child(node, 'p:grpSpPr');
+    final xfrm = _child(grpPr, 'a:xfrm');
+    final off = _child(xfrm, 'a:off'), ext = _child(xfrm, 'a:ext');
+    final choff = _child(xfrm, 'a:chOff'), chext = _child(xfrm, 'a:chExt');
+    var childXf = xf;
+    if (off != null && ext != null && choff != null && chext != null) {
+      final gx = _num(off.getAttribute('x'), 0) / ctx.wEmu;
+      final gy = _num(off.getAttribute('y'), 0) / ctx.hEmu;
+      final gw = _num(ext.getAttribute('cx'), ctx.wEmu) / ctx.wEmu;
+      final gh = _num(ext.getAttribute('cy'), ctx.hEmu) / ctx.hEmu;
+      final cx = _num(choff.getAttribute('x'), 0) / ctx.wEmu;
+      final cy = _num(choff.getAttribute('y'), 0) / ctx.hEmu;
+      final cw = _num(chext.getAttribute('cx'), ctx.wEmu) / ctx.wEmu;
+      final ch = _num(chext.getAttribute('cy'), ctx.hEmu) / ctx.hEmu;
+      childXf = _Xform(
+        xf.x + (gx - cx * (cw == 0 ? 1 : gw / cw)) * xf.sx,
+        xf.y + (gy - cy * (ch == 0 ? 1 : gh / ch)) * xf.sy,
+        xf.sx * (cw == 0 ? 1 : gw / cw),
+        xf.sy * (ch == 0 ? 1 : gh / ch),
+      );
+    }
     for (final child in node.childElements) {
-      _collectElements(child, entries, rels, widthEmu, heightEmu, out);
+      _collect(ctx, child, rels, folder, inh, out, childXf);
     }
     return;
   }
   if (!['sp', 'pic', 'cxnSp', 'graphicFrame'].contains(local)) return;
-  final cNvPr = node.findAllElements('p:cNvPr').firstOrNull;
-  final id = int.tryParse(cNvPr?.getAttribute('id') ?? '') ?? out.length + 2;
-  final xfrm = node.findAllElements('a:xfrm').firstOrNull;
+
+  final phKey = _phKey(node);
+  final inheritSp = phKey.isEmpty
+      ? null
+      : (inh.placeholders[phKey] ?? inh.placeholders[phKey.split(':').first]);
+  final spPr = _child(node, 'p:spPr');
+  XmlElement? xfrmOf(XmlElement? n) =>
+      n?.findAllElements('a:xfrm').firstOrNull;
+  final xfrm = xfrmOf(node) ?? xfrmOf(inheritSp);
   double frac(String tag, String attr, double total, double fallback) {
-    final v = xfrm?.getElement(tag)?.getAttribute(attr);
+    final v = _child(xfrm, tag)?.getAttribute(attr);
     final n = v == null ? null : double.tryParse(v);
     return n == null ? fallback : n / total;
   }
-
-  final x = frac('a:off', 'x', widthEmu, 0.1);
-  final y = frac('a:off', 'y', heightEmu, 0.1);
-  final w = frac('a:ext', 'cx', widthEmu, 0.4);
-  final h = frac('a:ext', 'cy', heightEmu, 0.2);
+  final rawX = frac('a:off', 'x', ctx.wEmu, 0.1);
+  final rawY = frac('a:off', 'y', ctx.hEmu, 0.1);
+  final rawW = frac('a:ext', 'cx', ctx.wEmu, 0.4);
+  final rawH = frac('a:ext', 'cy', ctx.hEmu, 0.2);
+  final x = xf.x + rawX * xf.sx, y = xf.y + rawY * xf.sy;
+  final w = rawW * xf.sx, h = rawH * xf.sy;
+  final rotation = _num(xfrm?.getAttribute('rot'), 0) / 60000;
+  final flipH = xfrm?.getAttribute('flipH') == '1';
+  final flipV = xfrm?.getAttribute('flipV') == '1';
+  final cNvPr = node.findAllElements('p:cNvPr').firstOrNull;
+  final id = int.tryParse(cNvPr?.getAttribute('id') ?? '') ?? out.length + 2;
 
   if (local == 'pic') {
-    final embed = node
-        .findAllElements('a:blip')
-        .firstOrNull
-        ?.getAttribute('r:embed');
+    final blipFill = _child(node, 'p:blipFill');
+    final embed = blipFill?.findAllElements('a:blip').firstOrNull?.getAttribute('r:embed');
     final target = embed == null ? null : rels[embed];
-    final mediaPath = target == null ? null : _resolve('ppt/slides', target);
-    final img = mediaPath == null ? null : entries[mediaPath];
+    final mediaPath = target == null ? null : _resolve(folder, target);
+    final img = mediaPath == null ? null : ctx.entries[mediaPath];
+    final srcRect = _child(blipFill, 'a:srcRect');
+    double crop(String a) => (_num(srcRect?.getAttribute(a), 0) / 100000).clamp(0, 0.95);
     out.add(SlideEl(
       id: id, type: 'image', x: x, y: y, w: w, h: h,
       image: img == null ? null : Uint8List.fromList(img),
-      mediaPath: mediaPath,
+      mediaPath: mediaPath, rotation: rotation, flipH: flipH, flipV: flipV,
+      cropL: crop('l'), cropT: crop('t'), cropR: crop('r'), cropB: crop('b'),
+      placeholder: phKey.isNotEmpty,
     ));
     return;
   }
-  // Text (shape / connector / table frame).
-  final paras = <String>[];
-  var fontSize = 24.0;
-  var bold = false;
-  var textColor = const Color(0xFF2D2440);
-  var align = TextAlign.left;
-  final txBody = node.findAllElements('p:txBody').firstOrNull ??
-      node.findAllElements('a:txBody').firstOrNull;
-  if (txBody != null) {
-    for (final p in txBody.findAllElements('a:p')) {
-      final line = p.findAllElements('a:t').map((t) => t.innerText).join();
-      paras.add(line);
-      final pPr = p.getElement('a:pPr');
-      align = switch (pPr?.getAttribute('algn')) {
-        'ctr' => TextAlign.center,
-        'r' => TextAlign.right,
-        _ => align,
-      };
-      for (final rPr in p.findAllElements('a:rPr')) {
-        final sz = double.tryParse(rPr.getAttribute('sz') ?? '');
-        if (sz != null && sz > 0) fontSize = math.max(fontSize, sz / 100);
-        if (rPr.getAttribute('b') == '1') bold = true;
-        final clr = rPr
-            .findAllElements('a:srgbClr')
-            .firstOrNull
-            ?.getAttribute('val');
-        if (clr != null) textColor = _colorFromHex(clr, textColor);
+
+  final effectiveSpPr = spPr ?? _child(inheritSp, 'p:spPr');
+  final fill = _fillOf(ctx, effectiveSpPr, rels, folder);
+  final ln = _child(effectiveSpPr, 'a:ln');
+  final lineColor = _colorOf(ctx, _child(ln, 'a:solidFill'));
+  final lineWidth = _num(ln?.getAttribute('w'), 0) / 12700; // EMU -> pt
+  final geom = effectiveSpPr?.findAllElements('a:prstGeom').firstOrNull?.getAttribute('prst') ??
+      (local == 'cxnSp' ? 'line' : 'rect');
+
+  final txBody = _child(node, 'p:txBody') ?? _child(node, 'a:txBody');
+  final bodyPr = _child(txBody, 'a:bodyPr');
+  final norm = _child(bodyPr, 'a:normAutofit');
+  final fontScale = norm == null ? 1.0 : _num(norm.getAttribute('fontScale'), 100000) / 100000;
+  final phType = phKey.split(':').first;
+  final inheritLst = _child(_child(inheritSp, 'p:txBody'), 'a:lstStyle') ??
+      (phType == 'title' || phType == 'ctrTitle'
+          ? inh.titleStyle
+          : (phKey.isNotEmpty ? inh.bodyStyle : inh.otherStyle));
+  var paras = _parasOf(ctx, txBody, inheritLst: inheritLst, fontScale: fontScale);
+
+  final table = <List<SlideCell>>[];
+  final colWidths = <double>[];
+  final rowHeights = <double>[];
+  if (local == 'graphicFrame') {
+    final tbl = node.findAllElements('a:tbl').firstOrNull;
+    if (tbl != null) {
+      for (final gc in tbl.findAllElements('a:gridCol')) {
+        colWidths.add(_num(gc.getAttribute('w'), 0));
+      }
+      for (final tr in _children(tbl, 'a:tr')) {
+        rowHeights.add(_num(tr.getAttribute('h'), 0));
+        final row = <SlideCell>[];
+        for (final tc in _children(tr, 'a:tc')) {
+          final tcPr = _child(tc, 'a:tcPr');
+          final cellFill = _fillOf(ctx, tcPr, rels, folder);
+          row.add(SlideCell(
+            _parasOf(ctx, _child(tc, 'a:txBody'), inheritLst: inh.otherStyle),
+            fill: cellFill.color,
+            colSpan: _num(tc.getAttribute('gridSpan'), 1),
+            rowSpan: _num(tc.getAttribute('rowSpan'), 1),
+          ));
+        }
+        table.add(row);
+      }
+      if (paras.isEmpty && table.isNotEmpty) {
+        paras = [for (final r in table) SlidePara([SlideRun(r.map((c) => c.paras.map((p) => p.text).join(' ')).join('  '))])];
       }
     }
-  } else if (local == 'graphicFrame') {
-    for (final tc in node.findAllElements('a:tc')) {
-      paras.add(tc.findAllElements('a:t').map((t) => t.innerText).join(' '));
-    }
   }
-  final geom = node
-      .findAllElements('a:prstGeom')
-      .firstOrNull
-      ?.getAttribute('prst');
-  final fillHex = node
-      .findAllElements('p:spPr')
-      .firstOrNull
-      ?.findAllElements('a:solidFill')
-      .firstOrNull
-      ?.findAllElements('a:srgbClr')
-      .firstOrNull
-      ?.getAttribute('val');
-  final hasFill = fillHex != null;
-  final text = paras.join('\n').trimRight();
+
+  final text = paras.map((p) => p.text).join('\n').trimRight();
+  final firstRun = paras.expand((p) => p.runs).firstOrNull;
+  double inset(String attr, double fallback) =>
+      bodyPr?.getAttribute(attr) == null ? fallback : _num(bodyPr!.getAttribute(attr), 0) / 12700;
   out.add(SlideEl(
     id: id,
-    type: local == 'graphicFrame'
+    type: local == 'graphicFrame' && table.isNotEmpty
         ? 'table'
-        : (hasFill && geom != null && geom != 'rect' || (hasFill && text.isEmpty)
+        : (fill.color != null || fill.gradient.isNotEmpty || fill.image != null
             ? 'shape'
             : 'text'),
     x: x, y: y, w: w, h: h,
     text: text,
-    fill: _colorFromHex(fillHex, const Color(0xFF5B8DEF)),
-    textColor: textColor,
-    shape: geom ?? 'rect',
-    fontSize: fontSize,
-    bold: bold,
-    align: align,
+    image: fill.image,
+    fill: fill.color ?? const Color(0xFF5B8DEF),
+    gradient: fill.gradient,
+    gradientStops: fill.stops,
+    hasFill: !fill.none && (fill.color != null || fill.gradient.isNotEmpty || fill.image != null),
+    textColor: firstRun?.color ?? Colors.black,
+    shape: geom,
+    fontSize: firstRun?.size ?? 18,
+    bold: firstRun?.bold ?? false,
+    align: paras.firstOrNull?.align ?? TextAlign.left,
+    paras: paras,
+    lineColor: lineColor,
+    lineWidth: lineWidth,
+    rotation: rotation, flipH: flipH, flipV: flipV,
+    anchor: bodyPr?.getAttribute('anchor') ?? 't',
+    insetL: inset('lIns', 9.14), insetT: inset('tIns', 4.57),
+    insetR: inset('rIns', 9.14), insetB: inset('bIns', 4.57),
+    table: table, colWidths: colWidths, rowHeights: rowHeights,
+    placeholder: phKey.isNotEmpty,
   ));
 }
+
 
 // ---------------------------------------------------------------- PPTX export
 
@@ -873,6 +1236,296 @@ const _themes = <({String name, Color bg, Color accent})>[
   (name: 'Dark', bg: Color(0xFF241F31), accent: Color(0xFFF15BB5)),
 ];
 
+// ---------------------------------------------------------- exact renderer
+// One slide = one fixed canvas at the deck's original aspect. Elements
+// sit at their EMU fractions; font pt -> px through the real slide width
+// in inches, so a 32pt title is 32pt at any screen size. No card, no
+// reflow, no invented title/bullets.
+
+double _ptScale(Deck deck, Size canvas) =>
+    canvas.width / (deck.widthInches * 72);
+
+Widget exactSlideElement(Deck deck, SlideEl e, Size canvas) {
+  final pt = _ptScale(deck, canvas);
+  Widget child;
+  if (e.type == 'image') {
+    child = e.image == null
+        ? const SizedBox.shrink()
+        : ClipRect(
+            child: OverflowBox(
+              alignment: Alignment.topLeft,
+              minWidth: 0, minHeight: 0,
+              maxWidth: double.infinity, maxHeight: double.infinity,
+              child: Transform.translate(
+                offset: Offset(
+                  -e.cropL / math.max(0.05, 1 - e.cropL - e.cropR) * e.w * canvas.width,
+                  -e.cropT / math.max(0.05, 1 - e.cropT - e.cropB) * e.h * canvas.height,
+                ),
+                child: SizedBox(
+                  width: e.w * canvas.width / math.max(0.05, 1 - e.cropL - e.cropR),
+                  height: e.h * canvas.height / math.max(0.05, 1 - e.cropT - e.cropB),
+                  child: Image.memory(e.image!, fit: BoxFit.fill, gaplessPlayback: true),
+                ),
+              ),
+            ),
+          );
+  } else if (e.type == 'table' && e.table.isNotEmpty) {
+    child = _tableView(e, pt);
+  } else {
+    child = Stack(fit: StackFit.expand, children: [
+      if (e.hasFill || e.lineColor != null)
+        CustomPaint(painter: _ExactShapePainter(e, pt)),
+      if (e.image != null)
+        Image.memory(e.image!, fit: BoxFit.fill, gaplessPlayback: true),
+      Padding(
+        padding: EdgeInsets.fromLTRB(
+            e.insetL * pt, e.insetT * pt, e.insetR * pt, e.insetB * pt),
+        child: Align(
+          alignment: switch (e.anchor) {
+            'ctr' => Alignment.center,
+            'b' => Alignment.bottomCenter,
+            _ => Alignment.topCenter,
+          },
+          child: _parasView(e, pt),
+        ),
+      ),
+    ]);
+  }
+  if (e.opacity < 0.999) child = Opacity(opacity: e.opacity.clamp(0, 1), child: child);
+  if (e.flipH || e.flipV) {
+    child = Transform(
+      alignment: Alignment.center,
+      transform: Matrix4.diagonal3Values(e.flipH ? -1 : 1, e.flipV ? -1 : 1, 1),
+      child: child,
+    );
+  }
+  if (e.rotation != 0) {
+    child = Transform.rotate(angle: e.rotation * math.pi / 180, child: child);
+  }
+  return child;
+}
+
+Widget _parasView(SlideEl e, double pt) {
+  final paras = e.paras.isNotEmpty
+      ? e.paras
+      : [SlidePara([SlideRun(e.text, size: e.fontSize, bold: e.bold, color: e.textColor)], align: e.align)];
+  return Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      for (final para in paras)
+        Padding(
+          padding: EdgeInsets.only(
+            left: (para.indent + para.level * 18) * pt,
+            top: para.spaceBefore * pt,
+            bottom: para.spaceAfter * pt,
+          ),
+          child: RichText(
+            textAlign: para.align,
+            text: TextSpan(children: [
+              if (para.bullet.isNotEmpty)
+                TextSpan(
+                  text: '${para.bullet} ',
+                  style: _runStyle(
+                      para.runs.firstOrNull ?? SlideRun('', size: 18), pt),
+                ),
+              for (final run in para.runs)
+                TextSpan(text: run.text, style: _runStyle(run, pt)),
+              if (para.runs.isEmpty)
+                TextSpan(text: ' ', style: TextStyle(fontSize: 18 * pt)),
+            ]),
+          ),
+        ),
+    ],
+  );
+}
+
+TextStyle _runStyle(SlideRun run, double pt) => TextStyle(
+      fontSize: math.max(1, run.size * pt),
+      fontWeight: run.bold ? FontWeight.w700 : FontWeight.normal,
+      fontStyle: run.italic ? FontStyle.italic : FontStyle.normal,
+      decoration: run.underline ? TextDecoration.underline : TextDecoration.none,
+      color: run.color,
+      fontFamily: run.font,
+      fontFamilyFallback: kFontFallback,
+      height: 1.0,
+      letterSpacing: 0,
+    );
+
+Widget _tableView(SlideEl e, double pt) {
+  final totalW = e.colWidths.fold<double>(0, (a, b) => a + b);
+  final totalH = e.rowHeights.fold<double>(0, (a, b) => a + b);
+  return LayoutBuilder(builder: (ctx, box) {
+    var y = 0.0;
+    final cells = <Widget>[];
+    for (var r = 0; r < e.table.length; r++) {
+      final rowH = totalH > 0 && r < e.rowHeights.length
+          ? box.maxHeight * e.rowHeights[r] / totalH
+          : box.maxHeight / e.table.length;
+      var x = 0.0;
+      for (var c = 0; c < e.table[r].length; c++) {
+        final cell = e.table[r][c];
+        final colW = totalW > 0 && c < e.colWidths.length
+            ? box.maxWidth * e.colWidths[c] / totalW
+            : box.maxWidth / e.table[r].length;
+        cells.add(Positioned(
+          left: x, top: y, width: colW * cell.colSpan, height: rowH * cell.rowSpan,
+          child: Container(
+            decoration: BoxDecoration(
+              color: cell.fill,
+              border: Border.all(color: const Color(0xFFB9C2D0), width: 0.7),
+            ),
+            padding: EdgeInsets.all(4 * pt),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final para in cell.paras)
+                  RichText(
+                    textAlign: para.align,
+                    text: TextSpan(children: [
+                      for (final run in para.runs)
+                        TextSpan(text: run.text, style: _runStyle(run, pt)),
+                    ]),
+                  ),
+              ],
+            ),
+          ),
+        ));
+        x += colW * cell.colSpan;
+      }
+      y += rowH;
+    }
+    return Stack(children: cells);
+  });
+}
+
+class _ExactShapePainter extends CustomPainter {
+  final SlideEl e;
+  final double pt;
+  const _ExactShapePainter(this.e, this.pt);
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = _shapePath(e.shape, size);
+    if (e.hasFill) {
+      final paint = Paint();
+      if (e.gradient.length >= 2) {
+        paint.shader = LinearGradient(
+          colors: e.gradient,
+          stops: e.gradientStops.length == e.gradient.length ? e.gradientStops : null,
+          begin: Alignment.topLeft, end: Alignment.bottomRight,
+        ).createShader(Offset.zero & size);
+      } else {
+        paint.color = e.fill;
+      }
+      canvas.drawPath(path, paint);
+    }
+    if (e.lineColor != null && e.lineWidth > 0) {
+      canvas.drawPath(path, Paint()
+        ..style = PaintingStyle.stroke
+        ..color = e.lineColor!
+        ..strokeWidth = math.max(0.5, e.lineWidth * pt));
+    }
+  }
+  @override
+  bool shouldRepaint(_ExactShapePainter old) => old.e != e || old.pt != pt;
+}
+
+Path _shapePath(String shape, Size s) {
+  final p = Path();
+  final w = s.width, h = s.height;
+  switch (shape) {
+    case 'ellipse': p.addOval(Offset.zero & s);
+    case 'roundRect':
+      p.addRRect(RRect.fromRectAndRadius(Offset.zero & s, Radius.circular(math.min(w, h) * 0.12)));
+    case 'triangle':
+      p..moveTo(w / 2, 0)..lineTo(w, h)..lineTo(0, h)..close();
+    case 'rtTriangle':
+      p..moveTo(0, 0)..lineTo(w, h)..lineTo(0, h)..close();
+    case 'diamond':
+      p..moveTo(w / 2, 0)..lineTo(w, h / 2)..lineTo(w / 2, h)..lineTo(0, h / 2)..close();
+    case 'parallelogram':
+      p..moveTo(w * 0.2, 0)..lineTo(w, 0)..lineTo(w * 0.8, h)..lineTo(0, h)..close();
+    case 'trapezoid':
+      p..moveTo(w * 0.2, 0)..lineTo(w * 0.8, 0)..lineTo(w, h)..lineTo(0, h)..close();
+    case 'pentagon' || 'homePlate':
+      p..moveTo(0, 0)..lineTo(w * 0.75, 0)..lineTo(w, h / 2)..lineTo(w * 0.75, h)..lineTo(0, h)..close();
+    case 'hexagon':
+      p..moveTo(w * 0.25, 0)..lineTo(w * 0.75, 0)..lineTo(w, h / 2)..lineTo(w * 0.75, h)..lineTo(w * 0.25, h)..lineTo(0, h / 2)..close();
+    case 'chevron':
+      p..moveTo(0, 0)..lineTo(w * 0.75, 0)..lineTo(w, h / 2)..lineTo(w * 0.75, h)..lineTo(0, h)..lineTo(w * 0.25, h / 2)..close();
+    case 'rightArrow':
+      p..moveTo(0, h * 0.3)..lineTo(w * 0.6, h * 0.3)..lineTo(w * 0.6, 0)..lineTo(w, h / 2)..lineTo(w * 0.6, h)..lineTo(w * 0.6, h * 0.7)..lineTo(0, h * 0.7)..close();
+    case 'leftArrow':
+      p..moveTo(w, h * 0.3)..lineTo(w * 0.4, h * 0.3)..lineTo(w * 0.4, 0)..lineTo(0, h / 2)..lineTo(w * 0.4, h)..lineTo(w * 0.4, h * 0.7)..lineTo(w, h * 0.7)..close();
+    case 'upArrow':
+      p..moveTo(w * 0.3, h)..lineTo(w * 0.3, h * 0.4)..lineTo(0, h * 0.4)..lineTo(w / 2, 0)..lineTo(w, h * 0.4)..lineTo(w * 0.7, h * 0.4)..lineTo(w * 0.7, h)..close();
+    case 'downArrow':
+      p..moveTo(w * 0.3, 0)..lineTo(w * 0.7, 0)..lineTo(w * 0.7, h * 0.6)..lineTo(w, h * 0.6)..lineTo(w / 2, h)..lineTo(0, h * 0.6)..lineTo(w * 0.3, h * 0.6)..close();
+    case 'star5' || 'star4' || 'star6' || 'star8':
+      final points = shape == 'star4' ? 4 : shape == 'star6' ? 6 : shape == 'star8' ? 8 : 5;
+      for (var i = 0; i < points * 2; i++) {
+        final r = i.isEven ? 0.5 : 0.22;
+        final a = -math.pi / 2 + i * math.pi / points;
+        final pt2 = Offset(w / 2 + math.cos(a) * r * w, h / 2 + math.sin(a) * r * h);
+        i == 0 ? p.moveTo(pt2.dx, pt2.dy) : p.lineTo(pt2.dx, pt2.dy);
+      }
+      p.close();
+    case 'line' || 'straightConnector1':
+      p..moveTo(0, h / 2)..lineTo(w, h / 2);
+    default:
+      p.addRect(Offset.zero & s);
+  }
+  return p;
+}
+
+/// The whole slide at its original size/aspect — reader, editor and
+/// present mode all render through this so they look identical.
+class ExactSlideView extends StatelessWidget {
+  final Deck deck;
+  final DeckSlide slide;
+  final Widget Function(SlideEl e, Size canvas, Widget child)? elementWrapper;
+  const ExactSlideView({super.key, required this.deck, required this.slide, this.elementWrapper});
+
+  @override
+  Widget build(BuildContext context) {
+    return AspectRatio(
+      aspectRatio: deck.aspect,
+      child: LayoutBuilder(builder: (ctx, box) {
+        final canvas = Size(box.maxWidth, box.maxHeight);
+        Widget positioned(SlideEl e, {bool wrap = false}) {
+          final child = exactSlideElement(deck, e, canvas);
+          return Positioned(
+            left: e.x * canvas.width,
+            top: e.y * canvas.height,
+            width: math.max(0, e.w * canvas.width),
+            height: math.max(0, e.h * canvas.height),
+            child: wrap && elementWrapper != null
+                ? elementWrapper!(e, canvas, child)
+                : child,
+          );
+        }
+        return Container(
+          clipBehavior: Clip.hardEdge,
+          decoration: BoxDecoration(
+            color: slide.bg,
+            gradient: slide.bgGradient.length >= 2
+                ? LinearGradient(colors: slide.bgGradient,
+                    begin: Alignment.topLeft, end: Alignment.bottomRight)
+                : null,
+          ),
+          child: Stack(children: [
+            if (slide.bgImage != null)
+              Positioned.fill(
+                  child: Image.memory(slide.bgImage!, fit: BoxFit.fill, gaplessPlayback: true)),
+            for (final e in slide.bgElements) positioned(e),
+            for (final e in slide.elements) positioned(e, wrap: true),
+          ]),
+        );
+      }),
+    );
+  }
+}
+
 class PptxEditorScreen extends StatefulWidget {
   final Uint8List bytes;
   final String name;
@@ -962,7 +1615,7 @@ class _PptxEditorScreenState extends State<PptxEditorScreen> {
           brush: PdfSolidBrush(
               PdfColor(slide.bg.r255, slide.bg.g255, slide.bg.b255)),
           bounds: Rect.fromLTWH(0, 0, pageW, pageH));
-      for (final e in slide.elements) {
+      for (final e in [...slide.bgElements, ...slide.elements]) {
         final rect = Rect.fromLTWH(
             e.x * pageW, e.y * pageH, e.w * pageW, e.h * pageH);
         if (e.type == 'image' && e.image != null) {
@@ -981,7 +1634,7 @@ class _PptxEditorScreenState extends State<PptxEditorScreen> {
           }
         }
         if (e.text.trim().isNotEmpty) {
-          final size = e.fontSize * pageW / 1280;
+          final size = e.fontSize * pageW / (deck.widthInches * 72);
           final font = hindi != null
               ? PdfTrueTypeFont(
                   (await rootBundle.load('assets/fonts/NotoSansDevanagari.ttf'))
@@ -1080,7 +1733,7 @@ class _PptxEditorScreenState extends State<PptxEditorScreen> {
     );
     if (result != null && mounted) {
       _snapshot();
-      setState(() => e.text = result);
+      setState(() { e.text = result; e.paras = [for (final line in result.split('\n')) SlidePara([SlideRun(line, size: e.fontSize, bold: e.bold, color: e.textColor)], align: e.align)]; });
     }
   }
 
@@ -1151,57 +1804,10 @@ class _PptxEditorScreenState extends State<PptxEditorScreen> {
     });
   }
 
-  Widget _elementView(SlideEl e, Size canvas) {
+  Widget _elementView(SlideEl e, Size canvas, Widget exactChild) {
     final selected = identical(e, _selected);
-    Widget child;
-    if (e.type == 'image') {
-      child = e.image == null
-          ? const ColoredBox(
-              color: Color(0xFFE9E2FF),
-              child: Center(child: Icon(Icons.image_not_supported)))
-          : Image.memory(e.image!, fit: BoxFit.contain);
-    } else {
-      final scale = canvas.width / 1280;
-      child = Container(
-        decoration: e.type == 'shape'
-            ? ShapeDecoration(
-                color: e.fill,
-                shape: switch (e.shape) {
-                  'ellipse' => const OvalBorder(),
-                  'roundRect' => RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(18)),
-                  _ => const RoundedRectangleBorder(),
-                },
-              )
-            : null,
-        alignment: Alignment.topLeft,
-        padding: const EdgeInsets.all(4),
-        child: Text(
-          e.text,
-          textAlign: e.align,
-          style: TextStyle(
-            fontSize: math.max(8, e.fontSize * scale),
-            fontWeight: e.bold ? FontWeight.w800 : FontWeight.normal,
-            color: e.textColor,
-            height: 1.2,
-            fontFamilyFallback: kFontFallback,
-          ),
-        ),
-      );
-      if (e.type == 'shape' &&
-          ['triangle', 'rightArrow', 'star5'].contains(e.shape)) {
-        child = CustomPaint(
-          painter: _ShapePainter(e.shape, e.fill),
-          child: child,
-        );
-      }
-    }
-    return Positioned(
-      left: e.x * canvas.width,
-      top: e.y * canvas.height,
-      width: math.max(24, e.w * canvas.width),
-      height: math.max(20, e.h * canvas.height),
-      child: GestureDetector(
+    final child = exactChild;
+    return GestureDetector(
         onTap: () => setState(() => _selected = e),
         onDoubleTap: () {
           setState(() => _selected = e);
@@ -1254,7 +1860,6 @@ class _PptxEditorScreenState extends State<PptxEditorScreen> {
             ],
           ],
         ),
-      ),
     );
   }
 
@@ -1288,7 +1893,7 @@ class _PptxEditorScreenState extends State<PptxEditorScreen> {
               _tool(e.bold ? Icons.format_bold : Icons.format_bold_outlined,
                   'Bold', () {
                 _snapshot();
-                setState(() => e.bold = !e.bold);
+                setState(() { e.bold = !e.bold; for (final para in e.paras) { for (final run in para.runs) { run.bold = e.bold; } } });
               }),
               _tool(Icons.text_decrease, 'Smaller', () {
                 _snapshot();
@@ -1302,11 +1907,7 @@ class _PptxEditorScreenState extends State<PptxEditorScreen> {
               }),
               _tool(Icons.format_align_left, 'Align', () {
                 _snapshot();
-                setState(() => e.align = switch (e.align) {
-                      TextAlign.left => TextAlign.center,
-                      TextAlign.center => TextAlign.right,
-                      _ => TextAlign.left,
-                    });
+                setState(() { e.align = switch (e.align) { TextAlign.left => TextAlign.center, TextAlign.center => TextAlign.right, _ => TextAlign.left }; for (final para in e.paras) { para.align = e.align; } });
               }),
               _tool(Icons.color_lens_outlined, 'Colour', () => _colorMenu(e)),
               _tool(Icons.copy, 'Copy', () {
@@ -1398,9 +1999,9 @@ class _PptxEditorScreenState extends State<PptxEditorScreen> {
                     _snapshot();
                     setState(() {
                       if (e.type == 'shape') {
-                        e.fill = c;
+                        e.fill = c; e.hasFill = true; e.gradient = const [];
                       } else {
-                        e.textColor = c;
+                        e.textColor = c; for (final para in e.paras) { for (final run in para.runs) { run.color = c; } }
                       }
                     });
                     Navigator.pop(ctx);
@@ -1451,11 +2052,11 @@ class _PptxEditorScreenState extends State<PptxEditorScreen> {
     _snapshot();
     setState(() {
       for (final s in _deck!.slides) {
-        s.bg = theme.bg;
+        s.bg = theme.bg; s.bgGradient = const []; s.bgImage = null;
         for (final e in s.elements) {
-          if (e.type == 'shape') e.fill = theme.accent;
+          if (e.type == 'shape') { e.fill = theme.accent; e.gradient = const []; }
           if (theme.name == 'Dark' && e.type == 'text') {
-            e.textColor = Colors.white;
+            e.textColor = Colors.white; for (final para in e.paras) { for (final run in para.runs) { run.color = Colors.white; } }
           }
         }
       }
@@ -1581,28 +2182,13 @@ class _PptxEditorScreenState extends State<PptxEditorScreen> {
           child: Center(
             child: Padding(
               padding: const EdgeInsets.all(10),
-              child: AspectRatio(
-                aspectRatio: deck.aspect,
-                child: LayoutBuilder(builder: (ctx, box) {
-                  final canvas = Size(box.maxWidth, box.maxHeight);
-                  return GestureDetector(
-                    onTap: () => setState(() => _selected = null),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: _current.bg,
-                        borderRadius: BorderRadius.circular(8),
-                        boxShadow: const [
-                          BoxShadow(color: Colors.black54, blurRadius: 18)
-                        ],
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: Stack(children: [
-                        for (final e in _current.elements)
-                          _elementView(e, canvas),
-                      ]),
-                    ),
-                  );
-                }),
+              child: GestureDetector(
+                onTap: () => setState(() => _selected = null),
+                child: ExactSlideView(
+                  deck: deck,
+                  slide: _current,
+                  elementWrapper: _elementView,
+                ),
               ),
             ),
           ),
@@ -1766,19 +2352,12 @@ class _PresentScreenState extends State<_PresentScreen> {
                   'zoom' => ScaleTransition(scale: anim, child: child),
                   _ => FadeTransition(opacity: anim, child: child),
                 },
-                child: LayoutBuilder(
+                child: ExactSlideView(
                   key: ValueKey(_i),
-                  builder: (ctx, box) {
-                    final canvas = Size(box.maxWidth, box.maxHeight);
-                    return Container(
-                      color: slide.bg,
-                      clipBehavior: Clip.antiAlias,
-                      child: Stack(children: [
-                        for (var j = 0; j < slide.elements.length; j++)
-                          _presentElement(slide.elements[j], canvas, j),
-                      ]),
-                    );
-                  },
+                  deck: widget.deck,
+                  slide: slide,
+                  elementWrapper: (e, canvas, child) =>
+                      _presentElement(e, canvas, slide.elements.indexOf(e), child),
                 ),
               ),
             ),
@@ -1824,62 +2403,23 @@ class _PresentScreenState extends State<_PresentScreen> {
     );
   }
 
-  Widget _presentElement(SlideEl e, Size canvas, int index) {
-    final scale = canvas.width / 1280;
-    final inner = e.type == 'image'
-        ? (e.image == null
-            ? const SizedBox.shrink()
-            : Image.memory(e.image!, fit: BoxFit.contain))
-        : Container(
-            decoration: e.type == 'shape'
-                ? ShapeDecoration(
-                    color: e.fill,
-                    shape: e.shape == 'ellipse'
-                        ? const OvalBorder()
-                        : const RoundedRectangleBorder())
-                : null,
-            padding: const EdgeInsets.all(4),
-            child: Text(e.text,
-                textAlign: e.align,
-                style: TextStyle(
-                    fontSize: math.max(8, e.fontSize * scale),
-                    fontWeight: e.bold ? FontWeight.w800 : FontWeight.normal,
-                    color: e.textColor,
-                    height: 1.2,
-                    fontFamilyFallback: kFontFallback)),
-          );
-    final positioned = Positioned(
-      left: e.x * canvas.width,
-      top: e.y * canvas.height,
-      width: math.max(20, e.w * canvas.width),
-      height: math.max(16, e.h * canvas.height),
-      child: inner,
-    );
-    // Entrance animation (staggered) when the slide asks for one.
+  Widget _presentElement(SlideEl e, Size canvas, int index, Widget inner) {
     final slide = widget.deck.slides[_i];
-    if (slide.animation == 'none') return positioned;
-    return Positioned(
-      left: e.x * canvas.width,
-      top: e.y * canvas.height,
-      width: math.max(20, e.w * canvas.width),
-      height: math.max(16, e.h * canvas.height),
-      child: TweenAnimationBuilder<double>(
-        tween: Tween(begin: 0, end: 1),
-        duration: Duration(milliseconds: 450 + index * 140),
-        curve: Curves.easeOut,
-        builder: (_, t, child) => Opacity(
-          opacity: t,
-          child: Transform.translate(
-            offset: slide.animation == 'fly'
-                ? Offset((1 - t) * 60, 0)
-                : Offset.zero,
-            child: slide.animation == 'zoom'
-                ? Transform.scale(scale: 0.7 + 0.3 * t, child: child)
-                : child,
-          ),
+    if (slide.animation == 'none') return inner;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: Duration(milliseconds: 450 + index * 140),
+      curve: Curves.easeOut,
+      builder: (_, t, child) => Opacity(
+        opacity: t,
+        child: Transform.translate(
+          offset: slide.animation == 'fly' ? Offset((1 - t) * 60, 0) : Offset.zero,
+          child: slide.animation == 'zoom'
+              ? Transform.scale(scale: 0.7 + 0.3 * t, child: child)
+              : child,
         ),
-        child: inner,
       ),
+      child: inner,
     );
   }
 }

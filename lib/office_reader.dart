@@ -87,7 +87,9 @@ class ParsedDoc {
   final List<DocPage> pages;
   final String? note;
   final double aspect; // slide width/height for uncropped landscape fit
-  const ParsedDoc(this.kind, this.pages, {this.note, this.aspect = 16 / 9});
+  final Deck? deck; // PPTX: exact PowerPoint canvas (no card reflow)
+  const ParsedDoc(this.kind, this.pages,
+      {this.note, this.aspect = 16 / 9, this.deck});
 }
 
 // ---------------------------------------------------------------------------
@@ -192,51 +194,23 @@ ParsedDoc parseDocument(Uint8List bytes, String name) {
 }
 
 ParsedDoc _parsePptx(Uint8List bytes) {
-  final z = _zipMap(bytes);
-  final slideNames = z.keys
-      .where((n) => RegExp(r'^ppt/slides/slide\d+\.xml$').hasMatch(n))
-      .toList()
-    ..sort((a, b) {
-      int num(String s) =>
-          int.parse(RegExp(r'(\d+)').firstMatch(s.split('/').last)!.group(1)!);
-      return num(a).compareTo(num(b));
-    });
-  if (slideNames.isEmpty) {
-    throw 'This does not look like a valid PowerPoint (.pptx) file';
-  }
+  // Exact deck: original slide size, positions, fonts, colours,
+  // background and master/layout design. Text pages are derived only
+  // for search / read-aloud / outline — never for display.
+  final deck = parseDeck(bytes, keepEntries: false);
   final pages = <DocPage>[];
-  for (var i = 0; i < slideNames.length; i++) {
-    final path = slideNames[i];
-    final xml = _zipText(z, path) ?? '';
-    // Paragraphs: each <a:p> is a line/bullet; runs are <a:t>.
-    final paras = <String>[];
-    for (final p in xml.split(RegExp(r'</a:p>'))) {
-      final line = _xmlTexts(p, 'a:t').join().trim();
-      if (line.isNotEmpty) paras.add(line);
-    }
-    // Images referenced by this slide.
-    final rels = _rels(z, 'ppt/slides/_rels/${path.split('/').last}.rels');
-    final images = <Uint8List>[];
-    for (final m in RegExp(r'r:embed="([^"]+)"').allMatches(xml)) {
-      final target = rels[m.group(1)];
-      if (target == null) continue;
-      final img = _zipBytes(z, _resolveRel('ppt/slides', target));
-      if (img != null && img.isNotEmpty) images.add(img);
-    }
-    final title = paras.isNotEmpty ? paras.first : 'Slide ${i + 1}';
+  for (var i = 0; i < deck.slides.length; i++) {
+    final slide = deck.slides[i];
+    final texts = [
+      for (final e in slide.elements)
+        if (e.text.trim().isNotEmpty) e.text.trim(),
+    ];
     pages.add(DocPage(
-      title: title,
-      paragraphs: paras.length > 1 ? paras.sublist(1) : const [],
-      images: images,
+      title: texts.isNotEmpty ? texts.first.split('\n').first : 'Slide ${i + 1}',
+      paragraphs: texts.length > 1 ? texts.sublist(1) : const [],
     ));
   }
-  var aspect = 16 / 9;
-  final pres = _zipText(z, 'ppt/presentation.xml') ?? '';
-  final sz = RegExp(r'<p:sldSz[^>]*cx="(\d+)"[^>]*cy="(\d+)"').firstMatch(pres);
-  if (sz != null) {
-    aspect = int.parse(sz.group(1)!) / int.parse(sz.group(2)!);
-  }
-  return ParsedDoc('Slides', pages, aspect: aspect);
+  return ParsedDoc('Slides', pages, aspect: deck.aspect, deck: deck);
 }
 
 ParsedDoc _parseDocx(Uint8List bytes) {
@@ -761,6 +735,67 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
         message: 'Making PDF…', big: false);
     try {
       final pdf = PdfDocument();
+      final deck = doc.deck;
+      if (deck != null) {
+        // Exact slide-size PDF: same positions, colours and font sizes.
+        final pageW = deck.widthInches * 72, pageH = deck.heightInches * 72;
+        PdfColor pc(Color c) => PdfColor((c.r * 255).round(),
+            (c.g * 255).round(), (c.b * 255).round());
+        for (final slide in deck.slides) {
+          final section = pdf.sections!.add();
+          section.pageSettings.size = Size(pageW, pageH);
+          section.pageSettings.margins.all = 0;
+          final pg = section.pages.add();
+          final g = pg.graphics;
+          g.drawRectangle(
+              brush: PdfSolidBrush(pc(slide.bgGradient.isEmpty ? slide.bg : slide.bgGradient.first)),
+              bounds: Rect.fromLTWH(0, 0, pageW, pageH));
+          if (slide.bgImage != null) {
+            try {
+              g.drawImage(PdfBitmap(slide.bgImage!),
+                  Rect.fromLTWH(0, 0, pageW, pageH));
+            } catch (_) {}
+          }
+          for (final e in [...slide.bgElements, ...slide.elements]) {
+            final rect = Rect.fromLTWH(
+                e.x * pageW, e.y * pageH, e.w * pageW, e.h * pageH);
+            if (e.image != null) {
+              try { g.drawImage(PdfBitmap(e.image!), rect); } catch (_) {}
+            }
+            if (e.hasFill && e.type == 'shape') {
+              if (e.shape == 'ellipse') {
+                g.drawEllipse(rect, brush: PdfSolidBrush(pc(e.fill)));
+              } else {
+                g.drawRectangle(brush: PdfSolidBrush(pc(e.fill)), bounds: rect);
+              }
+            }
+            if (e.text.trim().isNotEmpty) {
+              g.drawString(
+                _pdfSafe(e.text),
+                PdfStandardFont(PdfFontFamily.helvetica, e.fontSize,
+                    style: e.bold ? PdfFontStyle.bold : PdfFontStyle.regular),
+                brush: PdfSolidBrush(pc(e.textColor)),
+                bounds: rect,
+                format: PdfStringFormat(
+                  alignment: switch (e.align) {
+                    TextAlign.center => PdfTextAlignment.center,
+                    TextAlign.right => PdfTextAlignment.right,
+                    _ => PdfTextAlignment.left,
+                  },
+                  wordWrap: PdfWordWrapType.word,
+                ),
+              );
+            }
+          }
+        }
+        if (!mounted) return;
+        final base = widget.name.replaceAll(RegExp(r'\.[^.]+$'), '');
+        await savePdf(context, pdf, base);
+        if (mounted) {
+          showActionFeedback(context, FeedbackKind.save, message: 'PDF ready');
+        }
+        return;
+      }
       pdf.pageSettings.size = PdfPageSize.a4;
       pdf.pageSettings.margins.all = 40;
       final titleFont =
@@ -1011,6 +1046,14 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
   }
 
   Widget _pageView(DocPage page, int index) {
+    final deck = _doc!.deck;
+    if (deck != null && index < deck.slides.length) {
+      // PowerPoint jaisa: poori slide, original design, koi card nahi.
+      return _ZoomableSlide(
+        aspect: deck.aspect,
+        child: ExactSlideView(deck: deck, slide: deck.slides[index]),
+      );
+    }
     final isSlide = _doc!.kind == 'Slides';
     final landscape =
         MediaQuery.of(context).size.width > MediaQuery.of(context).size.height;
@@ -1312,16 +1355,8 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
   }
 }
 
-/// One PPTX slide, fully visible in portrait and landscape.
-///
-/// The slide auto-fits the screen sides according to the deck's page size
-/// (16:9, 4:3…): width-limited in portrait, height-limited in landscape.
-/// The card is at least the aspect-ratio height and grows to its natural
-/// content height when text/images need more room; if that grown slide is
-/// taller than the screen, the whole slide scales down just enough to fit
-/// — pura slide ek saath dikhta hai, neeche se cut nahi hota. Pinch zoom
-/// still works for reading small text; while zoomed in, one finger pans,
-/// and at 1x left/right swipe turns the page.
+/// One exact PPTX slide (original PowerPoint design), auto-fit to
+/// the screen sides. Pinch zoom; at 1x swipe turns the page.
 class _ZoomableSlide extends StatefulWidget {
   final double aspect;
   final Widget child;
@@ -1350,32 +1385,20 @@ class _ZoomableSlideState extends State<_ZoomableSlide> {
   Widget build(BuildContext context) {
     return LayoutBuilder(builder: (ctx, box) {
       final aspect = widget.aspect > 0 ? widget.aspect : 16 / 9;
-      // Aspect-fit: width-limited in portrait, height-limited in landscape.
+      // Exact slide size auto-fit to screen sides: portrait me width
+      // full, landscape me height full. Slide kabhi grow/reflow nahi hoti.
       final fitW = math.min(box.maxWidth, box.maxHeight * aspect);
       final fitH = fitW / aspect;
       return InteractiveViewer(
         transformationController: _transform,
         minScale: 1,
         maxScale: 5,
-        // At 1x let the PageView swipe have the finger; zoomed in, pan
-        // around the slide instead.
         panEnabled: _zoomed,
         boundaryMargin: const EdgeInsets.all(80),
         onInteractionUpdate: (_) => _syncZoom(),
         onInteractionEnd: (_) => _syncZoom(),
         child: Center(
-          // scaleDown: natural size when it fits the screen, otherwise
-          // shrink the whole slide to fit — never clipped at the bottom.
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: SizedBox(
-              width: fitW,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(minHeight: fitH),
-                child: widget.child,
-              ),
-            ),
-          ),
+          child: SizedBox(width: fitW, height: fitH, child: widget.child),
         ),
       );
     });
