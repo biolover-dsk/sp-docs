@@ -498,7 +498,7 @@ class FestivalSettingsCard extends StatelessWidget{
         title: 'Developer PIN',
         subtitle: 'Festival preview sirf developer ke liye hai.');
     if (pin == null || !context.mounted) return;
-    if (!isDeveloperPin(pin)) {
+    if (!isPreviewPin(pin)) {
       ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Galat PIN — preview nahi khula')));
       return;

@@ -1137,7 +1137,7 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
         title: 'Private folder PIN',
         subtitle: 'Apna 4-digit PIN dalo');
     if (pin == null || !mounted) return false;
-    if (isDeveloperPin(pin)) return true;
+    if (isPrivateDefaultPin(pin)) return true;
     try {
       final p = await SharedPreferences.getInstance();
       final saved = p.getString('private_custom_pin_hash');

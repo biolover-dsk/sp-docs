@@ -2,9 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'theme.dart';
 
-/// Developer PIN gate (permanent). Stored only as a salted iterated hash
-/// in code; the plain PIN is never shown in the UI.
-const _developerPinHash = 'spdocs-pin-v1:c360bb15';
+/// Permanent PIN gates, stored only as salted iterated hashes in code;
+/// plain PINs are never shown in the UI. Two separate PINs:
+/// festival theme preview (developer only) and the Private Folder
+/// default additional key.
+const _previewPinHash = 'spdocs-pin-v1:80cd82b8';
+const _privateDefaultPinHash = 'spdocs-pin-v1:c360bb15';
 
 String hashPin(String pin) {
   var h = 0x811c9dc5;
@@ -19,7 +22,8 @@ String hashPin(String pin) {
   return 'spdocs-pin-v1:${h.toRadixString(16).padLeft(8, '0')}';
 }
 
-bool isDeveloperPin(String pin) => hashPin(pin) == _developerPinHash;
+bool isPreviewPin(String pin) => hashPin(pin) == _previewPinHash;
+bool isPrivateDefaultPin(String pin) => hashPin(pin) == _privateDefaultPinHash;
 
 /// 4-digit PIN entry dialog. Returns the entered PIN, or null on cancel.
 Future<String?> showPinDialog(
