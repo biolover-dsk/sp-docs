@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 import 'errors.dart';
 import 'feedback.dart';
+import 'festival.dart';
 import 'phone_save.dart';
 import 'settings.dart';
 import 'smart_tts.dart';
@@ -162,6 +163,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 },
               ),
             ),
+            const FestivalSettingsCard(),
             _tile('Animation', 'Small animation on every action',
                 AppSettings.animationOn, AppSettings.setAnimation,
                 Icons.auto_awesome),
