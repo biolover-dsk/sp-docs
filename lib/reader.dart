@@ -686,7 +686,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   String _filter = 'Normal';
   double _contrast = 1, _saturation = 1, _warmth = 0;
   bool _focusRuler = false, _guideLine = false, _tapZones = false;
-  bool _keyboardNav = true, _showStatsChip = true;
+  bool _keyboardNav = true;
   double _focusY = 0.45, _focusHeight = 96, _marginDim = 0;
   DateTime _sessionStart = DateTime.now();
   Timer? _eyeTimer;
@@ -3960,17 +3960,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
               behavior: HitTestBehavior.translucent,
               onTap: () { if (_current < _pageCount - 1) _jumpTo(_current + 1); })),
         ])),
-      if (_showStatsChip && _chromeShown)
-        Positioned(
-          left: 12, bottom: 12,
-          child: IgnorePointer(child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.5),
-                borderRadius: BorderRadius.circular(99)),
-            child: Text(
-              '${(_progress * 100).round()}% · ${_pageCount - _current - 1} pages left · ~${((_pageCount - _current - 1) * 2)} min',
-              style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w700),
-            ),
           )),
         ),
     ];
@@ -4321,7 +4310,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
     add('Reading aids', 'Reading guide line on/off', Icons.linear_scale, () { setState(() => _guideLine = !_guideLine); _saveFeaturePrefs(); });
     add('Reading aids', 'Tap zones (left/centre/right)', Icons.touch_app, () { setState(() => _tapZones = !_tapZones); _saveFeaturePrefs(); });
     add('Reading aids', 'Keyboard navigation on/off', Icons.keyboard, () => setState(() => _keyboardNav = !_keyboardNav));
-    add('Reading aids', 'Progress + time-left chip', Icons.timelapse, () => setState(() => _showStatsChip = !_showStatsChip));
     add('Reading aids', 'Reading stats + word count', Icons.bar_chart, _readingStats);
     add('Reading aids', 'Eye-rest reminder 20 min', Icons.visibility, () => _eyeRest(20));
     add('Reading aids', 'Eye-rest reminder off', Icons.visibility_off, () => _eyeRest(0));
@@ -5607,7 +5595,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                     if (!_cropMode && (_editMode || _tool != _Tool.none))
                       _annotationBar(),
                     Container(
-                      margin: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+                      margin: const EdgeInsets.fromLTRB(10, 4, 10, 10),
                       padding: const EdgeInsets.symmetric(
                           horizontal: 4, vertical: 2),
                       decoration: BoxDecoration(
@@ -5622,9 +5610,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
                         ],
                       ),
                       child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                         children: [
                           IconButton(
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 36, minHeight: 42),
+                            iconSize: 23,
                             tooltip: 'Previous page',
                             icon: const Icon(Icons.chevron_left),
                             onPressed: _current > 0
@@ -5632,15 +5624,20 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                 : null,
                           ),
                           TextButton(
+                            style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 2), minimumSize: const Size(0, 42), tapTargetSize: MaterialTapTargetSize.shrinkWrap),
                             onPressed: _pageJumpDialog,
                             child: Text(
                               '${_current + 1} / $_pageCount · '
                               '${(_progress * 100).round()}%',
                               style: const TextStyle(
-                                  fontWeight: FontWeight.w800, color: kInk),
+                                  fontWeight: FontWeight.w800, color: kInk, fontSize: 14),
                             ),
                           ),
                           IconButton(
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 36, minHeight: 42),
+                            iconSize: 23,
                             tooltip: 'Next page',
                             icon: const Icon(Icons.chevron_right),
                             onPressed: _current < _pageCount - 1
@@ -5648,6 +5645,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                 : null,
                           ),
                           IconButton(
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 36, minHeight: 42),
+                            iconSize: 23,
                             tooltip: 'Annotate',
                             icon: Icon(Icons.draw,
                                 color: _editMode ? kPrimary : null),
@@ -5664,11 +5665,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
                             },
                           ),
                           IconButton(
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 36, minHeight: 42),
+                            iconSize: 23,
                             tooltip: 'Add page after this page',
                             icon: const Icon(Icons.note_add_outlined),
                             onPressed: () => _insertPageMenu(_current),
                           ),
                           IconButton(
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 36, minHeight: 42),
+                            iconSize: 23,
                             tooltip: _ttsPlaying
                                 ? 'Stop reading'
                                 : 'Read aloud',
@@ -5689,11 +5698,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
                             },
                           ),
                           IconButton(
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 36, minHeight: 42),
+                            iconSize: 23,
                             tooltip: 'View and layout',
                             icon: const Icon(Icons.tune),
                             onPressed: _settingsSheet,
                           ),
                           IconButton(
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 36, minHeight: 42),
+                            iconSize: 23,
                             tooltip: 'Save',
                             icon: Badge(
                               isLabelVisible: _edited,

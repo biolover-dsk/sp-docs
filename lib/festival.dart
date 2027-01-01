@@ -153,6 +153,8 @@ class _FestivalGateState extends State<FestivalGate>{
             onPressed:()=>showFestivalDetails(context,f),
             child:const Text('?',style:TextStyle(fontSize:22,fontWeight:FontWeight.w900))))),
           if(f!=null) Positioned(top:0,left:0,right:0,child:IgnorePointer(child:_FestivalStrip(f))),
+          if(f!=null && f.kind==FestivalKind.newYear)
+            const Positioned.fill(child:IgnorePointer(child:_Balloons())),
         ]);
       }));
   }
@@ -236,7 +238,9 @@ class _ParticlePainter extends CustomPainter{
       final p=Paint()..color=col;
       if(f.kind==FestivalKind.makar){ // kite diamond
         final path=Path()..moveTo(x,y-9)..lineTo(x+7,y)..lineTo(x,y+11)..lineTo(x-7,y)..close();c.drawPath(path,p);
-      }else if(f.kind==FestivalKind.diwali||f.kind==FestivalKind.newYear){ // firework sparks
+      }else if(f.kind==FestivalKind.newYear){ // balloons
+        _drawBalloon(c,x,y,9+i%3*2.0,col);
+      }else if(f.kind==FestivalKind.diwali){ // firework sparks
         c.drawCircle(Offset(x,y),2.5,p);c.drawLine(Offset(x,y),Offset(x+8,y-8),p..strokeWidth=1.4);
       }else if(f.primary==const Color(0xFFE11D48)||f.kind==FestivalKind.hug||f.kind==FestivalKind.kiss){
         c.drawCircle(Offset(x-3,y),4,p);c.drawCircle(Offset(x+3,y),4,p);
@@ -247,6 +251,44 @@ class _ParticlePainter extends CustomPainter{
     }
   }
   @override bool shouldRepaint(covariant _ParticlePainter old)=>old.t!=t;
+}
+
+
+void _drawBalloon(Canvas c,double x,double y,double r,Color col){
+  final p=Paint()..color=col;
+  c.drawOval(Rect.fromCenter(center:Offset(x,y),width:r*1.7,height:r*2.1),p);
+  c.drawCircle(Offset(x-r*0.35,y-r*0.45),r*0.28,Paint()..color=Colors.white.withValues(alpha:0.55));
+  final knot=Path()..moveTo(x-3,y+r*1.05)..lineTo(x+3,y+r*1.05)..lineTo(x,y+r*1.35)..close();
+  c.drawPath(knot,p);
+  final string=Path()..moveTo(x,y+r*1.35);
+  string.quadraticBezierTo(x+6,y+r*1.9,x,y+r*2.5);
+  c.drawPath(string,Paint()..color=col.withValues(alpha:0.7)..style=PaintingStyle.stroke..strokeWidth=1.2);
+}
+
+/// New Year balloons floating up over the theme (IgnorePointer in gate).
+class _Balloons extends StatefulWidget{const _Balloons();@override State<_Balloons> createState()=>_BalloonsState();}
+class _BalloonsState extends State<_Balloons> with SingleTickerProviderStateMixin{
+  late final AnimationController _c=AnimationController(vsync:this,duration:const Duration(seconds:14));
+  @override void initState(){super.initState(); if(AppSettings.animationOn.value) _c.repeat();}
+  @override void dispose(){_c.dispose();super.dispose();}
+  @override Widget build(BuildContext context)=>AnimatedBuilder(animation:_c,
+    builder:(_,__)=>CustomPaint(painter:_BalloonPainter(_c.value),size:Size.infinite));
+}
+class _BalloonPainter extends CustomPainter{
+  final double t; _BalloonPainter(this.t);
+  @override void paint(Canvas c,Size s){
+    final rnd=math.Random(11);
+    const cols=[Color(0xFF7C3AED),Color(0xFFF59E0B),Color(0xFFEC4899),Color(0xFF06B6D4),Color(0xFF22C55E),Color(0xFFEF4444)];
+    for(var i=0;i<14;i++){
+      final baseX=rnd.nextDouble()*s.width;
+      final speed=0.55+rnd.nextDouble()*0.7;
+      final prog=(rnd.nextDouble()+t*speed)%1.0;
+      final y=s.height+50-prog*(s.height+110);
+      final x=baseX+math.sin((t*4+i)*math.pi)*10;
+      _drawBalloon(c,x,y,13+rnd.nextDouble()*9,cols[i%cols.length].withValues(alpha:0.75));
+    }
+  }
+  @override bool shouldRepaint(covariant _BalloonPainter old)=>old.t!=t;
 }
 
 /// Settings section: on/off + preview any festival theme.
