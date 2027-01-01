@@ -4,7 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'settings.dart';
 import 'theme.dart';
 
-enum FestivalKind { newYear, republic, makar, rose, propose, chocolate, teddy, promise, hug, kiss, valentine, blackDay, holi, independence, diwali, lohri,pongal,basant,shivratri,eidFitr,eidAdha,ramNavami,guruPurnima,rakhi,janmashtami,ganesh,navratri,dussehra,karwa,christmas,teachers,children,mother,father,friendship,halloween,aprilFool,environment,gandhi,yoga,hindiDiwas,women,earth,labour,bhaiDooj,dhanteras,chhath }
+enum FestivalKind { newYear, republic, makar, rose, propose, chocolate, teddy, promise, hug, kiss, valentine, blackDay, holi, independence, diwali, lohri,pongal,basant,shivratri,ramNavami,guruPurnima,rakhi,janmashtami,ganesh,navratri,dussehra,karwa,christmas,teachers,children,mother,father,friendship,halloween,aprilFool,environment,gandhi,yoga,hindiDiwas,women,earth,labour,bhaiDooj,dhanteras,chhath }
 
 class Festival {
   final FestivalKind kind; final String name, hindi, greeting, whyEn, whyHi;
@@ -33,8 +33,6 @@ const _f = <FestivalKind,Festival>{
  FestivalKind.pongal: Festival(FestivalKind.pongal,'Pongal','पोंगल','Happy Pongal!','Tamil harvest thanksgiving to Sun and nature.','सूर्य और प्रकृति को धन्यवाद देने का तमिल फसल त्योहार.',Color(0xff16a34a),Color(0xfff59e0b),Color(0xFFFFF7ED),Icons.agriculture),
  FestivalKind.basant: Festival(FestivalKind.basant,'Basant Panchami','बसंत पंचमी','Happy Basant Panchami!','Spring, Goddess Saraswati, knowledge and yellow colour.','वसंत, देवी सरस्वती, विद्या और पीले रंग का दिन.',Color(0xfffacc15),Color(0xfff97316),Color(0xFFFFF7ED),Icons.menu_book),
  FestivalKind.shivratri: Festival(FestivalKind.shivratri,'Maha Shivratri','महा शिवरात्रि','Har Har Mahadev!','Night of Lord Shiva, fasting and meditation.','भगवान शिव की रात्रि, व्रत और ध्यान का दिन.',Color(0xff334155),Color(0xff38bdf8),Color(0xFFFFF7ED),Icons.nightlight),
- FestivalKind.eidFitr: Festival(FestivalKind.eidFitr,'Eid-ul-Fitr','ईद-उल-फितर','Eid Mubarak! ईद मुबारक!','End of Ramadan fasting; charity, prayer and sharing. Date depends on moon sighting.','रमज़ान के रोज़े पूर्ण होने पर दान, नमाज़ और बाँटने का त्योहार. तारीख चाँद पर निर्भर.',Color(0xff059669),Color(0xfff59e0b),Color(0xFFFFF7ED),Icons.mosque),
- FestivalKind.eidAdha: Festival(FestivalKind.eidAdha,'Bakrid / Eid al-Adha','बकरीद','Eid Mubarak!','Festival of sacrifice, faith and sharing; moon-sighting date.','कुर्बानी, आस्था और बाँटने का त्योहार; तारीख चाँद पर निर्भर.',Color(0xff047857),Color(0xffd97706),Color(0xFFFFF7ED),Icons.mosque),
  FestivalKind.ramNavami: Festival(FestivalKind.ramNavami,'Ram Navami','राम नवमी','Jai Shri Ram!','Birth of Lord Rama, symbol of dharma and compassion.','भगवान राम का जन्मदिन, धर्म और करुणा का प्रतीक.',Color(0xfff97316),Color(0xffdc2626),Color(0xFFFFF7ED),Icons.temple_hindu),
  FestivalKind.guruPurnima: Festival(FestivalKind.guruPurnima,'Guru Purnima','गुरु पूर्णिमा','Happy Guru Purnima!','Honouring gurus/teachers who remove darkness of ignorance.','अज्ञान का अंधकार दूर करने वाले गुरु का सम्मान.',Color(0xffd97706),Color(0xff7c3aed),Color(0xFFFFF7ED),Icons.school),
  FestivalKind.rakhi: Festival(FestivalKind.rakhi,'Raksha Bandhan','रक्षा बंधन','Happy Raksha Bandhan!','Sister ties rakhi; brother promises protection and love.','बहन राखी बाँधती है; भाई रक्षा और प्रेम का वचन देता है.',Color(0xffec4899),Color(0xfff59e0b),Color(0xFFFFF7ED),Icons.favorite),
@@ -102,12 +100,6 @@ Festival? festivalFor(DateTime now){
   if(rel(diwali,-2)) return _f[FestivalKind.dhanteras];
   if(rel(diwali,2)) return _f[FestivalKind.bhaiDooj];
   if(rel(diwali,6)) return _f[FestivalKind.chhath];
-  // Eid approx lunar shift from 2027 (moon sighting may differ 1 day)
-  var eid=DateTime(2027,3,10), bak=DateTime(2027,5,17);
-  while(eid.year<y) eid=eid.add(const Duration(days:354));
-  while(bak.year<y) bak=bak.add(const Duration(days:354));
-  if(relD(eid,0)) return _f[FestivalKind.eidFitr];
-  if(relD(bak,0)) return _f[FestivalKind.eidAdha];
   // nth weekday: Mother 2nd Sun May, Father 3rd Sun Jun, Friendship 1st Sun Aug
   bool nth(int month,int weekday,int n){var first=DateTime(y,month,1);var offset=(weekday-first.weekday+7)%7;return m==month&&d==1+offset+(n-1)*7;}
   if(nth(5,DateTime.sunday,2)) return _f[FestivalKind.mother];
