@@ -3960,8 +3960,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
               behavior: HitTestBehavior.translucent,
               onTap: () { if (_current < _pageCount - 1) _jumpTo(_current + 1); })),
         ])),
-          )),
-        ),
     ];
   }
 
