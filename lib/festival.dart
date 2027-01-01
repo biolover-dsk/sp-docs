@@ -76,7 +76,7 @@ const _makar = {2026:(1,14),2027:(1,15),2028:(1,15),2029:(1,14),2030:(1,14)};
 
 Festival? festivalFor(DateTime now){
   final m=now.month,d=now.day,y=now.year;
-  final fixed=< (int,int),FestivalKind>{(1,1):FestivalKind.newYear,(1,26):FestivalKind.republic,(2,7):FestivalKind.rose,(2,8):FestivalKind.propose,(2,9):FestivalKind.chocolate,(2,10):FestivalKind.teddy,(2,11):FestivalKind.promise,(2,12):FestivalKind.hug,(2,13):FestivalKind.kiss,(2,14):FestivalKind.valentine,(8,15):FestivalKind.independence,(1,13):FestivalKind.lohri,(1,14):FestivalKind.pongal,(4,1):FestivalKind.aprilFool,(5,1):FestivalKind.labour,(6,5):FestivalKind.environment,(6,21):FestivalKind.yoga,(9,5):FestivalKind.teachers,(9,14):FestivalKind.hindiDiwas,(10,2):FestivalKind.gandhi,(10,31):FestivalKind.halloween,(11,14):FestivalKind.children,(12,25):FestivalKind.christmas,(3,8):FestivalKind.women,(4,22):FestivalKind.earth};
+  final fixed=< (int,int),FestivalKind>{(1,1):FestivalKind.newYear,(1,26):FestivalKind.republic,(2,7):FestivalKind.rose,(2,8):FestivalKind.propose,(2,9):FestivalKind.chocolate,(2,10):FestivalKind.teddy,(2,11):FestivalKind.promise,(2,12):FestivalKind.hug,(2,13):FestivalKind.kiss,(2,14):FestivalKind.blackDay,(8,15):FestivalKind.independence,(1,13):FestivalKind.lohri,(1,14):FestivalKind.pongal,(4,1):FestivalKind.aprilFool,(5,1):FestivalKind.labour,(6,5):FestivalKind.environment,(6,21):FestivalKind.yoga,(9,5):FestivalKind.teachers,(9,14):FestivalKind.hindiDiwas,(10,2):FestivalKind.gandhi,(10,31):FestivalKind.halloween,(11,14):FestivalKind.children,(12,25):FestivalKind.christmas,(3,8):FestivalKind.women,(4,22):FestivalKind.earth};
   if((m,d)==(_makar[y]??(1,14))) return _f[FestivalKind.makar];
   if(fixed.containsKey((m,d))) return _f[fixed[(m,d)]];
   if((m,d)==_lunar(_holi,y)) return _f[FestivalKind.holi];
@@ -109,17 +109,30 @@ Festival? festivalFor(DateTime now){
 }
 Festival? activeFestival(){
   if(!AppSettings.festivalOn.value) return null;
-  final p=AppSettings.festivalPreview.value;
-  if(p!=null){final mm=_f.values.where((e)=>e.kind.name==p); return mm.isEmpty?null:mm.first;}
   return festivalFor(DateTime.now());
 }
 List<Festival> get allFestivals=>_f.values.toList();
 
 ThemeData festivalTheme(ThemeData base,Festival? f){
   if(f==null) return base;
+  final dark=base.brightness==Brightness.dark;
+  final surface=dark?Color.alphaBlend(f.primary.withValues(alpha:0.16),base.colorScheme.surface)
+      :Color.alphaBlend(f.primary.withValues(alpha:0.07),Colors.white);
   return base.copyWith(
-    scaffoldBackgroundColor: base.brightness==Brightness.dark?base.scaffoldBackgroundColor:f.bg,
-    colorScheme: base.colorScheme.copyWith(primary:f.primary,secondary:f.secondary),
+    scaffoldBackgroundColor: dark?Color.alphaBlend(f.primary.withValues(alpha:0.10),base.scaffoldBackgroundColor):f.bg,
+    colorScheme: base.colorScheme.copyWith(primary:f.primary,secondary:f.secondary,
+      surface:surface,primaryContainer:Color.alphaBlend(f.primary.withValues(alpha:0.18),surface),
+      secondaryContainer:Color.alphaBlend(f.secondary.withValues(alpha:0.18),surface)),
+    appBarTheme: base.appBarTheme.copyWith(backgroundColor:dark?surface:f.bg,foregroundColor:f.primary),
+    cardTheme: base.cardTheme.copyWith(color:surface,
+      shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(20),
+        side:BorderSide(color:f.primary.withValues(alpha:0.22)))),
+    navigationBarTheme: base.navigationBarTheme.copyWith(backgroundColor:surface,
+      indicatorColor:f.primary.withValues(alpha:0.22)),
+    floatingActionButtonTheme: base.floatingActionButtonTheme.copyWith(backgroundColor:f.primary,foregroundColor:Colors.white),
+    chipTheme: base.chipTheme.copyWith(backgroundColor:f.primary.withValues(alpha:0.12),
+      selectedColor:f.primary.withValues(alpha:0.28),side:BorderSide(color:f.primary.withValues(alpha:0.3))),
+    dividerColor: f.primary.withValues(alpha:0.18),
     filledButtonTheme: FilledButtonThemeData(style: FilledButton.styleFrom(backgroundColor:f.primary,foregroundColor:Colors.white,minimumSize:const Size.fromHeight(52),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(16)))),
   );
 }
@@ -133,37 +146,183 @@ class _FestivalGateState extends State<FestivalGate>{
   Future<void> _maybePopup() async {
     await Future<void>.delayed(const Duration(milliseconds:900));
     final f=activeFestival(); if(!mounted||f==null) return;
-    // Preview always shows; real festival once per day.
-    if(AppSettings.festivalPreview.value==null){
-      final p=await SharedPreferences.getInstance();
-      final today=DateTime.now(); final key='festival_popup_${today.year}-${today.month}-${today.day}_${f.kind.name}';
-      if(p.getBool(key)==true) return;
-      await p.setBool(key,true);
-    }
+    final p=await SharedPreferences.getInstance();
+    final today=DateTime.now(); final key='festival_popup_${today.year}-${today.month}-${today.day}_${f.kind.name}';
+    if(p.getBool(key)==true) return;
+    await p.setBool(key,true);
     if(mounted) showFestivalPopup(context,f);
   }
   @override Widget build(BuildContext context){
-    return ValueListenableBuilder<bool>(valueListenable:AppSettings.festivalOn,builder:(_,__,___)=>
-      ValueListenableBuilder<String?>(valueListenable:AppSettings.festivalPreview,builder:(_,__,___){
-        final f=activeFestival();
-        return Stack(children:[widget.child,
-          if(f!=null) Positioned(left:14,bottom:92,child:SafeArea(child:FloatingActionButton.small(
-            heroTag:'festivalHelp',backgroundColor:f.primary,foregroundColor:Colors.white,
-            tooltip:'${f.name} — kya hai, kyu manaya jata hai?',
-            onPressed:()=>showFestivalDetails(context,f),
-            child:const Text('?',style:TextStyle(fontSize:22,fontWeight:FontWeight.w900))))),
-          if(f!=null) Positioned(top:0,left:0,right:0,child:IgnorePointer(child:_FestivalStrip(f))),
-          if(f!=null && f.kind==FestivalKind.newYear)
-            const Positioned.fill(child:IgnorePointer(child:_Balloons())),
-        ]);
-      }));
+    return ValueListenableBuilder<bool>(valueListenable:AppSettings.festivalOn,builder:(_,__,___){
+      final f=activeFestival();
+      return Stack(children:[widget.child,
+        if(f!=null) Positioned.fill(child:IgnorePointer(child:_LiveFestivalTheme(f))),
+        if(f!=null) Positioned(left:14,bottom:92,child:SafeArea(child:FloatingActionButton.small(
+          heroTag:'festivalHelp',backgroundColor:f.primary,foregroundColor:Colors.white,
+          tooltip:'${f.name} — kya hai, kyu manaya jata hai?',
+          onPressed:()=>showFestivalDetails(context,f),
+          child:const Text('?',style:TextStyle(fontSize:22,fontWeight:FontWeight.w900))))),
+      ]);
+    });
   }
 }
 
-class _FestivalStrip extends StatelessWidget{
-  final Festival f; const _FestivalStrip(this.f);
-  @override Widget build(BuildContext context)=>SafeArea(bottom:false,child:Container(height:6,
-    decoration:BoxDecoration(gradient:LinearGradient(colors:f.isFlag?const[Color(0xFFFF9933),Colors.white,Color(0xFF138808)]:[f.primary,f.secondary,f.primary]))));
+/// Full-screen live festival theme: colour wash, garland frame and the
+/// festival's own animated motifs over the whole app (touch passes through).
+/// Diwali = diyas + fireworks, Holi = gulal, Makar = kites, flag days =
+/// tricolour, New Year = balloons, etc. Next day it is gone automatically.
+class _LiveFestivalTheme extends StatefulWidget{
+  final Festival f; const _LiveFestivalTheme(this.f);
+  @override State<_LiveFestivalTheme> createState()=>_LiveFestivalThemeState();
+}
+class _LiveFestivalThemeState extends State<_LiveFestivalTheme> with SingleTickerProviderStateMixin{
+  late final AnimationController _c=AnimationController(vsync:this,duration:const Duration(seconds:12));
+  @override void initState(){super.initState(); if(AppSettings.animationOn.value) _c.repeat();}
+  @override void dispose(){_c.dispose();super.dispose();}
+  @override Widget build(BuildContext context)=>AnimatedBuilder(animation:_c,
+    builder:(_,__)=>CustomPaint(painter:_LiveThemePainter(widget.f,_c.value),size:Size.infinite));
+}
+class _LiveThemePainter extends CustomPainter{
+  final Festival f; final double t; _LiveThemePainter(this.f,this.t);
+  @override void paint(Canvas c,Size s){
+    // Soft full-screen wash in the festival colours.
+    c.drawRect(Offset.zero&s,Paint()..shader=LinearGradient(
+      begin:Alignment.topCenter,end:Alignment.bottomCenter,
+      colors:[f.primary.withValues(alpha:0.10),f.secondary.withValues(alpha:0.05),f.primary.withValues(alpha:0.08)],
+    ).createShader(Offset.zero&s));
+    // Garland frame: hanging dots along top, diya-like dots along bottom.
+    final cols=f.isFlag?const[Color(0xFFFF9933),Colors.white,Color(0xFF138808)]
+        :[f.primary,f.secondary,Colors.amber];
+    for(var i=0;i<18;i++){
+      final x=(i+0.5)*s.width/18;
+      final sway=math.sin(t*math.pi*2+i)*2;
+      c.drawCircle(Offset(x,10+sway+(i%2)*5),4.5,Paint()..color=cols[i%3].withValues(alpha:0.75));
+      c.drawCircle(Offset(x,s.height-10-sway-(i%2)*5),4,Paint()..color=cols[(i+1)%3].withValues(alpha:0.6));
+    }
+    // Animated motifs (18, light on battery).
+    final rnd=math.Random(f.kind.index*31+7);
+    for(var i=0;i<18;i++){
+      final baseX=rnd.nextDouble()*s.width;
+      final speed=0.35+rnd.nextDouble()*0.55;
+      final prog=(rnd.nextDouble()+t*speed)%1.0;
+      final rising=_rising(f.kind);
+      final y=rising? s.height+40-prog*(s.height+90) : -30+prog*(s.height+70);
+      final x=baseX+math.sin((t*3+i)*math.pi)*12;
+      _motif(c,f,x,y,7+rnd.nextDouble()*7,cols[i%3],t,i);
+    }
+  }
+  bool _rising(FestivalKind k)=>const{FestivalKind.newYear,FestivalKind.children,
+    FestivalKind.diwali,FestivalKind.dhanteras,FestivalKind.lohri,FestivalKind.holi,
+    FestivalKind.valentine,FestivalKind.hug,FestivalKind.kiss,FestivalKind.mother,
+    FestivalKind.friendship,FestivalKind.makar}.contains(k);
+  @override bool shouldRepaint(covariant _LiveThemePainter old)=>old.t!=t||old.f!=f;
+}
+
+void _motif(Canvas c,Festival f,double x,double y,double r,Color col,double t,int i){
+  final p=Paint()..color=col.withValues(alpha:0.55);
+  switch(f.kind){
+    case FestivalKind.newYear: case FestivalKind.children:
+      _drawBalloon(c,x,y,r+5,col.withValues(alpha:0.8)); break;
+    case FestivalKind.makar: // kite
+      final path=Path()..moveTo(x,y-r*1.4)..lineTo(x+r,y)..lineTo(x,y+r*1.6)..lineTo(x-r,y)..close();
+      c.drawPath(path,p);
+      c.drawLine(Offset(x,y+r*1.6),Offset(x+6,y+r*3),p..style=PaintingStyle.stroke..strokeWidth=1.2); break;
+    case FestivalKind.diwali: case FestivalKind.dhanteras: case FestivalKind.bhaiDooj:
+    case FestivalKind.lohri: case FestivalKind.chhath: // diya / flame
+      final bowl=Path()..moveTo(x-r*1.3,y)..quadraticBezierTo(x,y+r*1.5,x+r*1.3,y)..close();
+      c.drawPath(bowl,Paint()..color=const Color(0xFF92400E).withValues(alpha:0.7));
+      final flick=1+math.sin(t*math.pi*8+i)*0.18;
+      c.drawOval(Rect.fromCenter(center:Offset(x,y-r*0.55*flick),width:r*0.75,height:r*1.5*flick),
+        Paint()..color=Colors.amber.withValues(alpha:0.9));
+      c.drawCircle(Offset(x,y-r*0.4),r*0.28,Paint()..color=Colors.orange.withValues(alpha:0.95)); break;
+    case FestivalKind.holi: // gulal splash
+      for(var j=0;j<6;j++){final a=j*math.pi/3+t*2;
+        c.drawCircle(Offset(x+math.cos(a)*r*0.8,y+math.sin(a)*r*0.8),r*0.42,p);}
+      c.drawCircle(Offset(x,y),r*0.55,p); break;
+    case FestivalKind.valentine: case FestivalKind.rose: case FestivalKind.propose:
+    case FestivalKind.promise: case FestivalKind.hug: case FestivalKind.kiss:
+    case FestivalKind.mother: // heart
+      c.drawCircle(Offset(x-r*0.45,y-r*0.2),r*0.55,p);
+      c.drawCircle(Offset(x+r*0.45,y-r*0.2),r*0.55,p);
+      final path=Path()..moveTo(x-r,y)..lineTo(x,y+r*1.3)..lineTo(x+r,y)..close();c.drawPath(path,p); break;
+    case FestivalKind.christmas: // snowflake
+      final sp=Paint()..color=Colors.lightBlue.withValues(alpha:0.8)..strokeWidth=1.6;
+      for(var j=0;j<3;j++){final a=j*math.pi/3+t;
+        c.drawLine(Offset(x-math.cos(a)*r,y-math.sin(a)*r),Offset(x+math.cos(a)*r,y+math.sin(a)*r),sp);} break;
+    case FestivalKind.environment: case FestivalKind.earth: // leaf
+      c.save();c.translate(x,y);c.rotate(t*4+i);
+      c.drawOval(Rect.fromCenter(center:Offset.zero,width:r*0.9,height:r*1.8),p);
+      c.drawLine(Offset(0,-r*0.9),Offset(0,r*0.9),Paint()..color=Colors.green.shade800.withValues(alpha:0.6)..strokeWidth=1.2);
+      c.restore(); break;
+    case FestivalKind.karwa: case FestivalKind.guruPurnima: case FestivalKind.shivratri:
+    case FestivalKind.blackDay: // moon
+      c.drawCircle(Offset(x,y),r,Paint()..color=Colors.amber.withValues(alpha:0.75));
+      c.drawCircle(Offset(x+r*0.45,y-r*0.25),r*0.85,Paint()..color=Colors.white.withValues(alpha:0.35)); break;
+    case FestivalKind.republic: case FestivalKind.independence: case FestivalKind.gandhi:
+      // tricolour petal
+      c.save();c.translate(x,y);c.rotate(t*5+i);
+      c.drawRect(Rect.fromLTWH(-r,-r*0.45,r*2,r*0.3),Paint()..color=const Color(0xFFFF9933).withValues(alpha:0.8));
+      c.drawRect(Rect.fromLTWH(-r,-r*0.15,r*2,r*0.3),Paint()..color=Colors.white.withValues(alpha:0.9));
+      c.drawRect(Rect.fromLTWH(-r,r*0.15,r*2,r*0.3),Paint()..color=const Color(0xFF138808).withValues(alpha:0.8));
+      c.restore(); break;
+    case FestivalKind.janmashtami: // morpankh (peacock feather)
+      c.save();c.translate(x,y);c.rotate(math.sin(t*4+i)*0.4);
+      c.drawOval(Rect.fromCenter(center:Offset.zero,width:r*1.1,height:r*2.2),Paint()..color=Colors.teal.withValues(alpha:0.65));
+      c.drawCircle(Offset(0,-r*0.35),r*0.42,Paint()..color=Colors.blue.withValues(alpha:0.8));
+      c.drawCircle(Offset(0,-r*0.35),r*0.2,Paint()..color=Colors.amber.withValues(alpha:0.9));
+      c.restore(); break;
+    case FestivalKind.ganesh: // modak
+      final path=Path()..moveTo(x,y-r*1.3)..quadraticBezierTo(x+r,y-r*0.2,x+r*0.8,y+r*0.9)
+        ..quadraticBezierTo(x,y+r*1.3,x-r*0.8,y+r*0.9)..quadraticBezierTo(x-r,y-r*0.2,x,y-r*1.3)..close();
+      c.drawPath(path,Paint()..color=Colors.orange.withValues(alpha:0.75)); break;
+    case FestivalKind.navratri: // dandiya sticks
+      final sp=Paint()..color=col.withValues(alpha:0.85)..strokeWidth=3..strokeCap=StrokeCap.round;
+      final a=t*math.pi*2+i;
+      c.drawLine(Offset(x-math.cos(a)*r,y-math.sin(a)*r),Offset(x+math.cos(a)*r,y+math.sin(a)*r),sp);
+      c.drawLine(Offset(x-math.cos(a+1.2)*r,y-math.sin(a+1.2)*r),Offset(x+math.cos(a+1.2)*r,y+math.sin(a+1.2)*r),
+        Paint()..color=f.secondary.withValues(alpha:0.85)..strokeWidth=3..strokeCap=StrokeCap.round); break;
+    case FestivalKind.dussehra: // arrow
+      final ap=Paint()..color=Colors.amber.withValues(alpha:0.9)..strokeWidth=2.2;
+      c.drawLine(Offset(x-r*1.6,y+r*0.6),Offset(x+r*1.6,y-r*0.6),ap);
+      final head=Path()..moveTo(x+r*1.6,y-r*0.6)..lineTo(x+r*0.9,y-r*0.65)..lineTo(x+r*1.45,y)..close();
+      c.drawPath(head,Paint()..color=Colors.amber.withValues(alpha:0.9)); break;
+    case FestivalKind.rakhi: // rakhi medallion + thread
+      c.drawLine(Offset(x-r*2,y),Offset(x+r*2,y),Paint()..color=Colors.red.withValues(alpha:0.7)..strokeWidth=2);
+      c.drawCircle(Offset(x,y),r*0.75,Paint()..color=Colors.amber.withValues(alpha:0.9));
+      c.drawCircle(Offset(x,y),r*0.4,Paint()..color=Colors.pink.withValues(alpha:0.9)); break;
+    case FestivalKind.pongal: // matka pot
+      c.drawOval(Rect.fromCenter(center:Offset(x,y+r*0.3),width:r*1.7,height:r*1.6),
+        Paint()..color=const Color(0xFF92400E).withValues(alpha:0.8));
+      c.drawRect(Rect.fromCenter(center:Offset(x,y-r*0.55),width:r*1.1,height:r*0.4),
+        Paint()..color=const Color(0xFFB45309).withValues(alpha:0.85));
+      c.drawCircle(Offset(x,y-r*0.95),r*0.35,Paint()..color=Colors.white.withValues(alpha:0.85)); break;
+    case FestivalKind.halloween: // pumpkin
+      c.drawOval(Rect.fromCenter(center:Offset(x,y),width:r*1.9,height:r*1.6),
+        Paint()..color=Colors.deepOrange.withValues(alpha:0.85));
+      c.drawRect(Rect.fromCenter(center:Offset(x,y-r*0.95),width:r*0.35,height:r*0.5),
+        Paint()..color=Colors.green.withValues(alpha:0.85));
+      c.drawCircle(Offset(x-r*0.4,y-r*0.15),r*0.16,Paint()..color=Colors.black.withValues(alpha:0.8));
+      c.drawCircle(Offset(x+r*0.4,y-r*0.15),r*0.16,Paint()..color=Colors.black.withValues(alpha:0.8)); break;
+    case FestivalKind.teachers: case FestivalKind.hindiDiwas: // book
+      c.drawRect(Rect.fromCenter(center:Offset(x,y),width:r*1.7,height:r*2.1),p);
+      c.drawLine(Offset(x,y-r*1.05),Offset(x,y+r*1.05),Paint()..color=Colors.white.withValues(alpha:0.85)..strokeWidth=2); break;
+    case FestivalKind.teddy: // teddy face
+      c.drawCircle(Offset(x-r*0.65,y-r*0.65),r*0.42,p);
+      c.drawCircle(Offset(x+r*0.65,y-r*0.65),r*0.42,p);
+      c.drawCircle(Offset(x,y),r*0.85,p);
+      c.drawOval(Rect.fromCenter(center:Offset(x,y+r*0.3),width:r*0.8,height:r*0.55),
+        Paint()..color=Colors.white.withValues(alpha:0.75)); break;
+    case FestivalKind.chocolate: // chocolate bar
+      c.drawRRect(RRect.fromRectAndRadius(Rect.fromCenter(center:Offset(x,y),width:r*1.5,height:r*2.1),const Radius.circular(4)),
+        Paint()..color=const Color(0xFF78350F).withValues(alpha:0.85));
+      c.drawLine(Offset(x-r*0.75,y),Offset(x+r*0.75,y),Paint()..color=Colors.white.withValues(alpha:0.5)..strokeWidth=1.5); break;
+    default: // petals / sparkles for the rest
+      c.save();c.translate(x,y);c.rotate(t*5+i);
+      for(var j=0;j<5;j++){final a=j*math.pi*2/5;
+        c.drawOval(Rect.fromCenter(center:Offset(math.cos(a)*r*0.6,math.sin(a)*r*0.6),width:r*0.7,height:r*1.1),p);}
+      c.drawCircle(Offset.zero,r*0.35,Paint()..color=Colors.amber.withValues(alpha:0.8));
+      c.restore();
+  }
 }
 
 void showFestivalPopup(BuildContext context,Festival f){
@@ -265,33 +424,7 @@ void _drawBalloon(Canvas c,double x,double y,double r,Color col){
   c.drawPath(string,Paint()..color=col.withValues(alpha:0.7)..style=PaintingStyle.stroke..strokeWidth=1.2);
 }
 
-/// New Year balloons floating up over the theme (IgnorePointer in gate).
-class _Balloons extends StatefulWidget{const _Balloons();@override State<_Balloons> createState()=>_BalloonsState();}
-class _BalloonsState extends State<_Balloons> with SingleTickerProviderStateMixin{
-  late final AnimationController _c=AnimationController(vsync:this,duration:const Duration(seconds:14));
-  @override void initState(){super.initState(); if(AppSettings.animationOn.value) _c.repeat();}
-  @override void dispose(){_c.dispose();super.dispose();}
-  @override Widget build(BuildContext context)=>AnimatedBuilder(animation:_c,
-    builder:(_,__)=>CustomPaint(painter:_BalloonPainter(_c.value),size:Size.infinite));
-}
-class _BalloonPainter extends CustomPainter{
-  final double t; _BalloonPainter(this.t);
-  @override void paint(Canvas c,Size s){
-    final rnd=math.Random(11);
-    const cols=[Color(0xFF7C3AED),Color(0xFFF59E0B),Color(0xFFEC4899),Color(0xFF06B6D4),Color(0xFF22C55E),Color(0xFFEF4444)];
-    for(var i=0;i<14;i++){
-      final baseX=rnd.nextDouble()*s.width;
-      final speed=0.55+rnd.nextDouble()*0.7;
-      final prog=(rnd.nextDouble()+t*speed)%1.0;
-      final y=s.height+50-prog*(s.height+110);
-      final x=baseX+math.sin((t*4+i)*math.pi)*10;
-      _drawBalloon(c,x,y,13+rnd.nextDouble()*9,cols[i%cols.length].withValues(alpha:0.75));
-    }
-  }
-  @override bool shouldRepaint(covariant _BalloonPainter old)=>old.t!=t;
-}
-
-/// Settings section: on/off + preview any festival theme.
+/// Settings section: festival theme on/off (theme is automatic by date).
 class FestivalSettingsCard extends StatelessWidget{
   const FestivalSettingsCard({super.key});
   @override Widget build(BuildContext context){
@@ -299,28 +432,8 @@ class FestivalSettingsCard extends StatelessWidget{
       ValueListenableBuilder<bool>(valueListenable:AppSettings.festivalOn,builder:(_,on,__)=>SwitchListTile(
         secondary:const Icon(Icons.celebration,color:kPrimary),
         title:const Text('Festival theme',style:TextStyle(fontWeight:FontWeight.w700,color:kInk)),
-        subtitle:Text(on?'Festival wale din theme, popup aur ? details':'Band hai'),
+        subtitle:Text(on?'Festival wale din full live theme, popup aur ? details':'Band hai'),
         value:on,onChanged:AppSettings.setFestival)),
-      ValueListenableBuilder<String?>(valueListenable:AppSettings.festivalPreview,builder:(_,prev,__)=>ListTile(
-        leading:const Icon(Icons.visibility,color:kPrimary),
-        title:const Text('Preview festival',style:TextStyle(fontWeight:FontWeight.w700,color:kInk)),
-        subtitle:Text(prev==null?'Aaj ka festival (auto)':allFestivals.firstWhere((e)=>e.kind.name==prev).name),
-        trailing:const Icon(Icons.chevron_right,color:kMuted),
-        onTap:() async {
-          final choice=await showModalBottomSheet<String?>(context:context,showDragHandle:true,
-            builder:(ctx)=>ListView(shrinkWrap:true,children:[
-              ListTile(leading:const Icon(Icons.today),title:const Text('Auto (aaj ka din)'),onTap:()=>Navigator.pop(ctx,null)),
-              for(final f in allFestivals) ListTile(leading:Icon(f.icon,color:f.primary),
-                title:Text('${f.name} · ${f.hindi}'),trailing:const Text('?'),
-                onTap:()=>Navigator.pop(ctx,f.kind.name)),
-            ]));
-          // Bottom sheet null = auto OR dismissed; only apply via explicit rows above.
-          AppSettings.setFestivalPreview(choice);
-          if(context.mounted && choice!=null){
-            final f=allFestivals.firstWhere((e)=>e.kind.name==choice);
-            showFestivalPopup(context,f);
-          }
-        })),
     ])));
   }
 }

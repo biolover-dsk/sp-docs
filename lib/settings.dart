@@ -15,7 +15,6 @@ class AppSettings {
   static final appLockOn = ValueNotifier<bool>(false);
   static final darkMode = ValueNotifier<bool>(false);
   static final festivalOn = ValueNotifier<bool>(true);
-  static final festivalPreview = ValueNotifier<String?>(null);
   static bool _loaded = false;
 
   static Future<void> load() async {
@@ -57,7 +56,6 @@ class AppSettings {
   static void setAppLock(bool v) { appLockOn.value = v; _save('appLock', v); }
   static void setDarkMode(bool v) { darkMode.value = v; _save('darkMode', v); }
   static void setFestival(bool v) { festivalOn.value = v; _save('festivalTheme', v); }
-  static void setFestivalPreview(String? v) { festivalPreview.value = v; }
 
   /// English label (the Hindi argument is ignored; UI is English-only).
   static String t(String hi, String en) => en;

@@ -36,9 +36,7 @@ class PdfToolsApp extends StatelessWidget {
       valueListenable: AppSettings.darkMode,
       builder: (_, dark, __) => ValueListenableBuilder<bool>(
       valueListenable: AppSettings.festivalOn,
-      builder: (_, ___, ____) => ValueListenableBuilder<String?>(
-      valueListenable: AppSettings.festivalPreview,
-      builder: (_, _____, ______) => MaterialApp(
+      builder: (_, ___, ____) => MaterialApp(
       title: 'SP Docs Pro',
       debugShowCheckedModeBanner: false,
       theme: festivalTheme(appTheme, activeFestival()),
@@ -51,7 +49,6 @@ class PdfToolsApp extends StatelessWidget {
         child: child ?? const SizedBox.shrink(),
       ),
       home: const LockGate(child: FestivalGate(child: MainShell(tools: Home()))),
-      ),
       ),
       ),
     );
