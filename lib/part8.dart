@@ -184,14 +184,13 @@ class _SettingsPageState extends State<SettingsPage> {
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 22),
               child: Center(
-                child: ValueListenableBuilder<String>(
-                  valueListenable: AppSettings.watermarkText,
-                  builder: (_, wm, __) => Text('SP Docs Pro · $wm',
-                    style: const TextStyle(
-                        color: kMuted,
-                        letterSpacing: 2,
-                        fontWeight: FontWeight.bold)),
-                ),
+                // App footer permanent fixed; editable watermark sirf
+                // PDF ke andar / save hone wali file par lagta hai.
+                child: Text('SP Docs Pro · SHUBHAM KUMAWAT',
+                  style: const TextStyle(
+                      color: kMuted,
+                      letterSpacing: 2,
+                      fontWeight: FontWeight.bold)),
               ),
             ),
           ],
