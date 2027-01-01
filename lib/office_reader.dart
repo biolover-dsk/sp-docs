@@ -1066,8 +1066,9 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
           ],
         );
     final content = Container(
+      // Slides hug the screen sides; documents keep a wider margin.
       margin: EdgeInsets.fromLTRB(
-          landscape && isSlide ? 6 : 14, 8, landscape && isSlide ? 6 : 14, 8),
+          isSlide ? 6 : 14, 8, isSlide ? 6 : 14, 8),
       padding: EdgeInsets.all(isSlide ? 14 : 18),
       decoration: BoxDecoration(
         color: _paper,
@@ -1078,8 +1079,8 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
         ],
       ),
       // Slides: natural height, never clipped (see _ZoomableSlide, which
-      // scrolls when the slide is taller than the screen). Documents keep
-      // their own inner scroll; images fit their aspect box.
+      // auto-fits the whole slide to the screen). Documents keep their
+      // own inner scroll; images fit their aspect box.
       child: isSlide
           ? column
           : SingleChildScrollView(
@@ -1313,12 +1314,14 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
 
 /// One PPTX slide, fully visible in portrait and landscape.
 ///
-/// The slide card is at least the deck's aspect-ratio height (16:9, 4:3…)
-/// fitted to the screen, but it grows to its natural content height when
-/// the text/images need more room — nothing is clipped at the bottom.
-/// If the grown slide is taller than the screen it scrolls vertically.
-/// Pinch zoom still works; while zoomed in, one finger pans the slide,
-/// and at 1x one finger scrolls (left/right swipe still turns the page).
+/// The slide auto-fits the screen sides according to the deck's page size
+/// (16:9, 4:3…): width-limited in portrait, height-limited in landscape.
+/// The card is at least the aspect-ratio height and grows to its natural
+/// content height when text/images need more room; if that grown slide is
+/// taller than the screen, the whole slide scales down just enough to fit
+/// — pura slide ek saath dikhta hai, neeche se cut nahi hota. Pinch zoom
+/// still works for reading small text; while zoomed in, one finger pans,
+/// and at 1x left/right swipe turns the page.
 class _ZoomableSlide extends StatefulWidget {
   final double aspect;
   final Widget child;
@@ -1354,23 +1357,22 @@ class _ZoomableSlideState extends State<_ZoomableSlide> {
         transformationController: _transform,
         minScale: 1,
         maxScale: 5,
-        // At 1x let the vertical scroll (and PageView swipe) have the
-        // finger; zoomed in, pan around the slide instead.
+        // At 1x let the PageView swipe have the finger; zoomed in, pan
+        // around the slide instead.
         panEnabled: _zoomed,
         boundaryMargin: const EdgeInsets.all(80),
         onInteractionUpdate: (_) => _syncZoom(),
         onInteractionEnd: (_) => _syncZoom(),
-        child: SingleChildScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: box.maxHeight),
-            child: Center(
-              child: SizedBox(
-                width: fitW,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(minHeight: fitH),
-                  child: widget.child,
-                ),
+        child: Center(
+          // scaleDown: natural size when it fits the screen, otherwise
+          // shrink the whole slide to fit — never clipped at the bottom.
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: SizedBox(
+              width: fitW,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: fitH),
+                child: widget.child,
               ),
             ),
           ),
