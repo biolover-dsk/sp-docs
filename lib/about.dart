@@ -79,7 +79,7 @@ class AboutPage extends StatelessWidget {
                   const Text('PDF Reader, Editor & Tools',
                       style: TextStyle(color: kMuted)),
                   const SizedBox(height: 4),
-                  const Text('Version 2.0.1',
+                  const Text('Version 2.0.2',
                       style: TextStyle(color: kMuted)),
                   const SizedBox(height: 10),
                   const Text(
@@ -117,10 +117,14 @@ class AboutPage extends StatelessWidget {
               showLicensePage(
                 context: context,
                 applicationName: 'SP Docs Pro',
-                applicationVersion: '2.0.1',
+                applicationVersion: '2.0.2',
                 applicationLegalese:
                     '© SHUBHAM KUMAWAT. All rights reserved.',
               );
+            }),
+            _tile(context, Icons.play_circle_outline, 'Watch demo video',
+                '1-minute feature tour on YouTube', () {
+              _open('https://youtube.com/shorts/D3V2ThAAchE');
             }),
             _tile(context, Icons.camera_alt_outlined, 'Instagram support',
                 '@shubham.kumawat__', () {

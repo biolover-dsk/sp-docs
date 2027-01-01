@@ -532,6 +532,14 @@ class _MainShellState extends State<MainShell> {
               ),
               _drawerSection('SUPPORT'),
               _drawerTile(
+                icon: Icons.play_circle_outline,
+                color: const Color(0xFFFF0000),
+                title: 'Watch demo video',
+                subtitle: '1-minute feature tour on YouTube',
+                onTap: () => _openSupportLink(
+                    'YouTube', 'https://youtube.com/shorts/D3V2ThAAchE'),
+              ),
+              _drawerTile(
                 icon: Icons.camera_alt,
                 color: const Color(0xFFF15BB5),
                 title: 'Instagram support',
