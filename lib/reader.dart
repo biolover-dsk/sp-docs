@@ -178,10 +178,26 @@ class _ReaderDashboardState extends State<ReaderDashboard> {
 
   Future<void> _openEntry(LibEntry e) async {
     try {
-      final bytes =
-          e.isExternal ? await readUriBytes(e.uri) : await File(e.path).readAsBytes();
+      Uint8List bytes;
       if (e.isExternal) {
-        await Library.rememberExternal(e.name, e.uri, bytes.length);
+        try {
+          bytes = await readUriBytes(e.uri); // original location first
+        } catch (_) {
+          // URI grant lost / file moved: cached copy, then resume copy.
+          bytes = await Library.cachedBytes(e) ?? Uint8List(0);
+          if (bytes.isEmpty) {
+            final r = await ResumeStore.load();
+            if (r != null && r.name == e.name) {
+              bytes = await r.file.readAsBytes();
+            }
+          }
+          if (bytes.isEmpty) rethrow;
+        }
+      } else {
+        bytes = await File(e.path).readAsBytes();
+      }
+      if (e.isExternal) {
+        await Library.rememberExternal(e.name, e.uri, bytes.length, bytes);
       }
       if (!mounted) return;
       showActionFeedback(context, FeedbackKind.open,
@@ -189,11 +205,16 @@ class _ReaderDashboardState extends State<ReaderDashboard> {
       await Navigator.push(
         context,
         MaterialPageRoute(
-          builder: (_) => ReaderScreen(
-            initialBytes: bytes,
-            initialName: e.name,
-            originalPath: e.isExternal ? e.uri : e.path,
-          ),
+          builder: (_) => sniffExtension(bytes, e.name) == 'pdf'
+              ? ReaderScreen(
+                  initialBytes: bytes,
+                  initialName: e.name,
+                  originalPath: e.isExternal ? e.uri : e.path,
+                )
+              : OfficeReaderScreen(
+                  bytes: bytes,
+                  name: e.name,
+                  originalPath: e.isExternal ? e.uri : e.path),
         ),
       );
       _refresh();
@@ -861,7 +882,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       final picked = await pickDocumentNative();
       if (picked == null) return;
       await Library.rememberExternal(
-          picked.name, picked.uri, picked.bytes.length);
+          picked.name, picked.uri, picked.bytes.length, picked.bytes);
       if (sniffExtension(picked.bytes, picked.name) != 'pdf') {
         if (!mounted) return;
         await Navigator.push(

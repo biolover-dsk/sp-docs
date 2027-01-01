@@ -42,6 +42,48 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  Future<void> _editWatermark() async {
+    _wmController.text = AppSettings.watermarkText.value;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(22)),
+        title: const Row(children: [
+          Icon(Icons.water_drop, color: kPrimary),
+          SizedBox(width: 8),
+          Text('Watermark text'),
+        ]),
+        content: TextField(
+          controller: _wmController,
+          autofocus: true,
+          textCapitalization: TextCapitalization.characters,
+          decoration: const InputDecoration(
+            border: OutlineInputBorder(),
+            hintText: 'SHUBHAM KUMAWAT',
+            helperText: 'Save, home aur har output PDF me lagega.',
+          ),
+          onSubmitted: (_) => Navigator.pop(ctx, true),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () {
+                _wmController.text = AppSettings.defaultWatermarkText;
+                Navigator.pop(ctx, true);
+              },
+              child: const Text('Reset')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Save')),
+        ],
+      ),
+    );
+    if (ok == true) await _saveWatermarkText();
+  }
+
   Widget _tile(String title, String subtitle, ValueNotifier<bool> v,
       void Function(bool) set, IconData icon) {
     return ValueListenableBuilder<bool>(
@@ -77,49 +119,24 @@ class _SettingsPageState extends State<SettingsPage> {
                   AppSettings.watermarkOn, AppSettings.setWatermark,
                   Icons.water_drop),
             ),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const Text('Watermark text',
-                        style: TextStyle(
-                            fontWeight: FontWeight.w700, color: kInk)),
-                    const SizedBox(height: 4),
-                    const Text(
-                        'Ye text save, home aur har output PDF me lagega.'),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: _wmController,
-                      textCapitalization: TextCapitalization.characters,
-                      decoration: const InputDecoration(
-                        border: OutlineInputBorder(),
-                        hintText: 'SHUBHAM KUMAWAT',
-                        prefixIcon: Icon(Icons.water_drop),
-                      ),
-                      onSubmitted: (_) => _saveWatermarkText(),
-                    ),
-                    const SizedBox(height: 10),
-                    Row(children: [
-                      Expanded(
-                        child: FilledButton.icon(
-                          onPressed: _saveWatermarkText,
-                          icon: const Icon(Icons.save),
-                          label: const Text('Save watermark'),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      OutlinedButton(
-                        onPressed: () async {
-                          _wmController.text =
-                              AppSettings.defaultWatermarkText;
-                          await _saveWatermarkText();
-                        },
-                        child: const Text('Reset'),
-                      ),
-                    ]),
-                  ],
+            // Compact watermark row: pencil dabakar edit (bada khaali
+            // section nahi).
+            ValueListenableBuilder<String>(
+              valueListenable: AppSettings.watermarkText,
+              builder: (_, wm, __) => Card(
+                child: ListTile(
+                  leading: const Icon(Icons.water_drop, color: kPrimary),
+                  title: const Text('Watermark text',
+                      style: TextStyle(
+                          fontWeight: FontWeight.w700, color: kInk)),
+                  subtitle: Text(wm, maxLines: 1,
+                      overflow: TextOverflow.ellipsis),
+                  trailing: IconButton(
+                    tooltip: 'Edit watermark',
+                    icon: const Icon(Icons.edit, size: 20, color: kPrimary),
+                    onPressed: _editWatermark,
+                  ),
+                  onTap: _editWatermark,
                 ),
               ),
             ),

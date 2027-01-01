@@ -75,7 +75,7 @@ class Library {
     for (final base in [docs, await dir()]) {
       if (!await base.exists()) continue;
       await for (final e in base.list()) {
-        if (e is File && e.path.toLowerCase().endsWith('.pdf')) {
+        if (e is File && e.path.toLowerCase().endsWith('.pdf') && !e.path.contains('/recent_cache/')) {
           entries.putIfAbsent(
               e.path,
               () => LibEntry(e.path.split('/').last, e.path,
@@ -90,17 +90,31 @@ class Library {
     return list;
   }
 
-  /// Remember a document that stays in phone storage. Only its
-  /// persistable content URI is stored; the file is never copied.
+  /// Remember a phone document: persistable URI (original location,
+  /// reopened first) PLUS a private cached copy, so Recent still opens
+  /// if the URI grant is lost / file moved. Cache path lives in `path`.
   static Future<void> rememberExternal(
-      String name, String uri, int size) async {
+      String name, String uri, int size, [Uint8List? bytes]) async {
     if (!uri.startsWith('content://')) return;
     final list = await load();
     final old = list.where((e) => e.uri == uri).firstOrNull;
+    var cachePath = old?.path ?? '';
+    if (bytes != null && bytes.isNotEmpty) {
+      try {
+        final d = Directory('${(await dir()).path}/recent_cache');
+        await d.create(recursive: true);
+        final ext = name.contains('.') ? name.split('.').last : 'pdf';
+        final f = File('${d.path}/${uri.hashCode.abs()}.$ext');
+        if (!await f.exists() || await f.length() != bytes.length) {
+          await f.writeAsBytes(bytes, flush: true);
+        }
+        cachePath = f.path;
+      } catch (_) {}
+    }
     list.removeWhere((e) => e.uri == uri);
     list.insert(
         0,
-        LibEntry(name, '',
+        LibEntry(name, cachePath,
             favorite: old?.favorite ?? false,
             folder: old?.folder ?? '',
             date: DateTime.now().millisecondsSinceEpoch,
@@ -109,9 +123,22 @@ class Library {
     await save(list);
   }
 
+  /// Cached-copy bytes for a Recent entry, or null.
+  static Future<Uint8List?> cachedBytes(LibEntry e) async {
+    if (e.path.isEmpty) return null;
+    try {
+      final f = File(e.path);
+      if (await f.exists() && await f.length() > 0) return f.readAsBytes();
+    } catch (_) {}
+    return null;
+  }
+
   /// Home delete: app-owned files are deleted; a phone file is only
   /// forgotten (its original in phone storage is never touched).
   static Future<void> deleteFromHome(LibEntry entry) async {
+    if (entry.path.contains('/recent_cache/')) {
+      try { await File(entry.path).delete(); } catch (_) {}
+    }
     if (!entry.isExternal && entry.path.isNotEmpty) {
       final docs = await getApplicationDocumentsDirectory();
       final file = File(entry.path);

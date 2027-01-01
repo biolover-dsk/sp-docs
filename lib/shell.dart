@@ -168,7 +168,7 @@ class _MainShellState extends State<MainShell> {
       final fileName =
           name is String && name.isNotEmpty ? name : 'document.pdf';
       if (uri is String && uri.startsWith('content://')) {
-        Library.rememberExternal(fileName, uri, bytes.length);
+        Library.rememberExternal(fileName, uri, bytes.length, bytes);
       }
       Navigator.of(context).push(
         MaterialPageRoute<void>(

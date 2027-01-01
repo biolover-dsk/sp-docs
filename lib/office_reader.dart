@@ -201,13 +201,25 @@ ParsedDoc _parsePptx(Uint8List bytes) {
   final pages = <DocPage>[];
   for (var i = 0; i < deck.slides.length; i++) {
     final slide = deck.slides[i];
-    final texts = [
-      for (final e in slide.elements)
-        if (e.text.trim().isNotEmpty) e.text.trim(),
+    final els = [...slide.elements]..sort((a, b) =>
+        a.y != b.y ? a.y.compareTo(b.y) : a.x.compareTo(b.x));
+    final texts = <String>[
+      for (final e in els) ...[
+        if (e.text.trim().isNotEmpty)
+          ...e.text.split('\n').map((t) => t.trim()).where((t) => t.isNotEmpty),
+        for (final row in e.table)
+          row.map((c) => c.paras.map((q) => q.text).join(' ')).join('  |  '),
+      ],
+    ].where((t) => t.trim().isNotEmpty).toList();
+    final images = <Uint8List>[
+      for (final e in els)
+        if (e.image != null && e.image!.isNotEmpty) e.image!,
+      if (slide.bgImage != null && slide.bgImage!.isNotEmpty) slide.bgImage!,
     ];
     pages.add(DocPage(
-      title: texts.isNotEmpty ? texts.first.split('\n').first : 'Slide ${i + 1}',
+      title: texts.isNotEmpty ? texts.first : 'Slide ${i + 1}',
       paragraphs: texts.length > 1 ? texts.sublist(1) : const [],
+      images: images,
     ));
   }
   return ParsedDoc('Slides', pages, aspect: deck.aspect, deck: deck);
@@ -609,6 +621,7 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
   Set<int> _bookmarks = {};
   bool _speaking = false;
   bool _pptExact = true; // PowerPoint exact / Card toggle, yaad rehta hai
+  bool _barsVisible = true; // landscape exact: tap se top/bottom bars
   final FlutterTts _tts = FlutterTts();
   final SmartTts _smartTts = SmartTts();
 
@@ -1119,6 +1132,12 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
                           TextStyle(
                               fontSize: isSlide ? _fontSize + 3 : _fontSize, color: _ink, height: 1.55)),
                 ),
+            if (isSlide &&
+                page.paragraphs.isEmpty &&
+                page.images.isEmpty &&
+                deck != null &&
+                index < deck.slides.length)
+              ExactSlideView(deck: deck, slide: deck.slides[index]),
             if (page.title.isEmpty &&
                 page.paragraphs.isEmpty &&
                 page.images.isEmpty &&
@@ -1212,9 +1231,10 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
       );
     }
     final doc = _doc!;
-    return Scaffold(
-      backgroundColor: _bg,
-      appBar: AppBar(
+    final size = MediaQuery.of(context).size;
+    final immersive = doc.kind == 'Slides' && _pptExact && doc.deck != null &&
+        size.width > size.height;
+    final topBar = AppBar(
         backgroundColor: _bg,
         foregroundColor: _ink,
         elevation: 0,
@@ -1303,34 +1323,8 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
             ],
           ),
         ],
-      ),
-      body: Column(
-        children: [
-          if (doc.note != null)
-            Container(
-              width: double.infinity,
-              margin: const EdgeInsets.fromLTRB(14, 4, 14, 0),
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                  color: const Color(0xFFFFF3CD),
-                  borderRadius: BorderRadius.circular(12)),
-              child: Text(doc.note!,
-                  style: const TextStyle(fontSize: 12.5, color: Color(0xFF6B5410))),
-            ),
-          Expanded(
-            child: PageView.builder(
-              controller: _ctrl,
-              itemCount: doc.pages.length,
-              onPageChanged: (i) {
-                setState(() => _page = i);
-                ResumeStore.updatePage(widget.name, i);
-                showActionFeedback(context, FeedbackKind.page,
-                    message: '${i + 1} / ${doc.pages.length}', big: false);
-              },
-              itemBuilder: (_, i) => _pageView(doc.pages[i], i),
-            ),
-          ),
-          SafeArea(
+      );
+    final bottomBar = SafeArea(
             top: false,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
@@ -1376,7 +1370,56 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
                 ],
               ),
             ),
-          ),
+          );
+    final pageView = PageView.builder(
+              controller: _ctrl,
+              itemCount: doc.pages.length,
+              onPageChanged: (i) {
+                setState(() => _page = i);
+                ResumeStore.updatePage(widget.name, i);
+                showActionFeedback(context, FeedbackKind.page,
+                    message: '${i + 1} / ${doc.pages.length}', big: false);
+              },
+              itemBuilder: (_, i) => _pageView(doc.pages[i], i),
+            );
+    return Scaffold(
+      backgroundColor: _bg,
+      appBar: immersive ? null : topBar,
+      body: immersive
+          ? Stack(children: [
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onTap: () => setState(() => _barsVisible = !_barsVisible),
+                  child: pageView,
+                ),
+              ),
+              AnimatedPositioned(
+                duration: const Duration(milliseconds: 220),
+                top: _barsVisible ? 0 : -110, left: 0, right: 0,
+                child: Material(color: _bg.withValues(alpha: 0.94), child: SafeArea(bottom: false, child: topBar)),
+              ),
+              AnimatedPositioned(
+                duration: const Duration(milliseconds: 220),
+                bottom: _barsVisible ? 0 : -110, left: 0, right: 0,
+                child: Material(color: _bg.withValues(alpha: 0.94), child: bottomBar),
+              ),
+            ])
+          : Column(
+        children: [
+          if (doc.note != null)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.fromLTRB(14, 4, 14, 0),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                  color: const Color(0xFFFFF3CD),
+                  borderRadius: BorderRadius.circular(12)),
+              child: Text(doc.note!,
+                  style: const TextStyle(fontSize: 12.5, color: Color(0xFF6B5410))),
+            ),
+          Expanded(child: pageView),
+          bottomBar,
         ],
       ),
     );
