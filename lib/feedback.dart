@@ -1,6 +1,9 @@
+import 'dart:convert';
 import 'dart:math' as math;
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'theme.dart';
 import 'settings.dart';
 
 /// Har action ka apna animation + sound:
@@ -38,21 +41,292 @@ enum FeedbackKind {
   page,
 }
 
+
+/// Ek feature ki apni sound setting: on/off, volume, pitch, tone.
+class SoundChoice {
+  bool enabled;
+  double volume; // 0..1
+  double pitch; // playback rate 0.5..2 (neechi..oonchi awaaz)
+  String tone; // 'default' = us feature ki apni sound, warna asset naam
+  SoundChoice({this.enabled = true, this.volume = 1, this.pitch = 1, this.tone = 'default'});
+  SoundChoice copy() => SoundChoice(enabled: enabled, volume: volume, pitch: pitch, tone: tone);
+}
+
+/// Settings > Sound: har feature ka sound alag adjust, profiles ke saath.
+/// Sab phone me save rehta hai (offline).
 class SoundSettings {
   static final ValueNotifier<bool> muted = ValueNotifier<bool>(false);
+  static final masterVolume = ValueNotifier<double>(1);
+  static final profile = ValueNotifier<String>('Default');
+  static final version = ValueNotifier<int>(0); // UI refresh ke liye
+  static final Map<FeedbackKind, SoundChoice> _choices = {
+    for (final k in FeedbackKind.values) k: SoundChoice()
+  };
+  static const profiles = ['Default', 'Soft', 'Loud', 'Deep', 'Bright', 'Minimal', 'Custom'];
+  static const tones = <String, String>{
+    'default': 'Apni sound (default)',
+    'pop': 'Soft pop',
+    'click': 'Click',
+    'tap': 'Tap',
+    'select': 'Select tick',
+    'success': 'Success chime',
+    'save': 'Save tick',
+    'error': 'Error buzz',
+    'open': 'Open whoosh',
+    'star': 'Star sparkle',
+    'lock': 'Lock click',
+    'unlock': 'Unlock click',
+  };
+  static SoundChoice of(FeedbackKind k) => _choices[k]!;
+  static String label(FeedbackKind k) => switch (k) {
+        FeedbackKind.tap => 'Tap',
+        FeedbackKind.select => 'Select',
+        FeedbackKind.add => 'Add',
+        FeedbackKind.success => 'Success / Done',
+        FeedbackKind.save => 'Save',
+        FeedbackKind.split => 'Split PDF',
+        FeedbackKind.merge => 'Merge PDF',
+        FeedbackKind.lock => 'Lock',
+        FeedbackKind.unlock => 'Unlock',
+        FeedbackKind.delete => 'Delete',
+        FeedbackKind.compress => 'Compress',
+        FeedbackKind.rotate => 'Rotate',
+        FeedbackKind.error => 'Error',
+        FeedbackKind.open => 'Open file',
+        FeedbackKind.scan => 'Scan / OCR',
+        FeedbackKind.sign => 'Sign',
+        FeedbackKind.print => 'Print',
+        FeedbackKind.star => 'Favorite star',
+        FeedbackKind.folder => 'Folder',
+        FeedbackKind.importFile => 'Import',
+        FeedbackKind.recycle => 'Recycle bin',
+        FeedbackKind.text => 'Text / Read aloud',
+        FeedbackKind.image => 'Image',
+        FeedbackKind.convert => 'Convert',
+        FeedbackKind.watermark => 'Watermark',
+        FeedbackKind.annotate => 'Annotate / Pen',
+        FeedbackKind.edit => 'Edit',
+        FeedbackKind.page => 'Page change',
+      };
+
+  static Future<void> load() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final raw = p.getString('soundSettingsV1');
+      if (raw == null) return;
+      final j = jsonDecode(raw) as Map<String, dynamic>;
+      masterVolume.value = (j['master'] as num?)?.toDouble().clamp(0, 1) ?? 1;
+      profile.value = (j['profile'] as String?) ?? 'Default';
+      final kinds = (j['kinds'] as Map<String, dynamic>?) ?? {};
+      for (final k in FeedbackKind.values) {
+        final v = kinds[k.name];
+        if (v is List && v.length >= 4) {
+          _choices[k] = SoundChoice(
+            enabled: v[0] == true,
+            volume: (v[1] as num).toDouble().clamp(0, 1),
+            pitch: (v[2] as num).toDouble().clamp(0.5, 2),
+            tone: v[3].toString(),
+          );
+        }
+      }
+      version.value++;
+    } catch (_) {}
+  }
+
+  static Future<void> _save() async {
+    version.value++;
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString('soundSettingsV1', jsonEncode({
+        'master': masterVolume.value,
+        'profile': profile.value,
+        'kinds': {
+          for (final k in FeedbackKind.values)
+            k.name: [of(k).enabled, of(k).volume, of(k).pitch, of(k).tone]
+        },
+      }));
+    } catch (_) {}
+  }
+
+  static void setMaster(double v, {bool save = true}) {
+    masterVolume.value = v.clamp(0, 1);
+    if (save) _save();
+  }
+  static void update(FeedbackKind k, void Function(SoundChoice) fn,
+      {bool save = true}) {
+    fn(of(k));
+    if (profile.value != 'Custom') profile.value = 'Custom';
+    if (save) _save();
+  }
+
+  static void applyProfile(String name) {
+    profile.value = name;
+    const keepOn = {FeedbackKind.tap, FeedbackKind.select, FeedbackKind.save,
+      FeedbackKind.success, FeedbackKind.error};
+    for (final k in FeedbackKind.values) {
+      final c = of(k);
+      c.tone = 'default';
+      switch (name) {
+        case 'Soft': c.enabled = true; c.volume = 0.4; c.pitch = 0.9; masterVolume.value = 0.8;
+        case 'Loud': c.enabled = true; c.volume = 1; c.pitch = 1.05; masterVolume.value = 1;
+        case 'Deep': c.enabled = true; c.volume = 0.9; c.pitch = 0.65; masterVolume.value = 1;
+        case 'Bright': c.enabled = true; c.volume = 0.85; c.pitch = 1.45; masterVolume.value = 0.95;
+        case 'Minimal': c.enabled = keepOn.contains(k); c.volume = 0.5; c.pitch = 1; masterVolume.value = 0.8;
+        default: c.enabled = true; c.volume = 1; c.pitch = 1; masterVolume.value = 1;
+      }
+    }
+    _save();
+  }
+
+  static void resetAll() => applyProfile('Default');
 }
 
 final _player = AudioPlayer();
 
-Future<void> playFeedbackSound(FeedbackKind kind) async {
-  if (SoundSettings.muted.value || !AppSettings.soundOn.value) return;
+Future<void> playFeedbackSound(FeedbackKind kind, {bool preview = false}) async {
+  final c = SoundSettings.of(kind);
+  if (!preview && (SoundSettings.muted.value || !AppSettings.soundOn.value || !c.enabled)) return;
   try {
+    final asset = c.tone != 'default'
+        ? c.tone
+        : (kind == FeedbackKind.importFile ? 'import' : kind.name);
     await _player.stop();
-    await _player.play(AssetSource('sounds/${kind == FeedbackKind.importFile ? 'import' : kind.name}.ogg'));
+    await _player.setVolume((SoundSettings.masterVolume.value * c.volume).clamp(0, 1));
+    await _player.setPlaybackRate(c.pitch.clamp(0.5, 2));
+    await _player.play(AssetSource('sounds/$asset.ogg'));
   } catch (_) {
     // Sound na chale to app rukna nahi chahiye.
   }
 }
+
+/// Settings me Sound ka poora section: profile, master volume, aur
+/// har feature ke liye on/off + volume + pitch + tone + preview.
+class SoundSettingsSection extends StatelessWidget {
+  const SoundSettingsSection({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<int>(
+      valueListenable: SoundSettings.version,
+      builder: (_, __, ___) => Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            const Row(children: [
+              Icon(Icons.graphic_eq, color: kPrimary),
+              SizedBox(width: 8),
+              Text('Sound', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: kInk)),
+            ]),
+            const SizedBox(height: 4),
+            const Text('Har feature ka sound alag set karo: volume, pitch (neechi/oonchi awaaz), tone. Play dabakar sun lo.'),
+            const SizedBox(height: 12),
+            const Text('Profile', style: TextStyle(fontWeight: FontWeight.w700, color: kInk)),
+            const SizedBox(height: 6),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              for (final name in SoundSettings.profiles)
+                ChoiceChip(
+                  label: Text(name),
+                  selected: SoundSettings.profile.value == name,
+                  onSelected: name == 'Custom'
+                      ? null
+                      : (_) {
+                          SoundSettings.applyProfile(name);
+                          playFeedbackSound(FeedbackKind.success, preview: true);
+                        },
+                ),
+            ]),
+            const SizedBox(height: 8),
+            Row(children: [
+              const Icon(Icons.volume_down, color: kMuted),
+              Expanded(child: Slider(
+                value: SoundSettings.masterVolume.value,
+                onChanged: (v) => SoundSettings.setMaster(v, save: false),
+                onChangeEnd: (_) { SoundSettings.setMaster(SoundSettings.masterVolume.value); playFeedbackSound(FeedbackKind.tap, preview: true); },
+              )),
+              const Icon(Icons.volume_up, color: kMuted),
+              SizedBox(width: 44, child: Text('${(SoundSettings.masterVolume.value * 100).round()}%')),
+            ]),
+            const Text('Master volume (sab sounds par)', style: TextStyle(color: kMuted, fontSize: 12)),
+            const Divider(height: 28),
+            for (final k in FeedbackKind.values) _SoundRow(kind: k),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: () {
+                SoundSettings.resetAll();
+                playFeedbackSound(FeedbackKind.success, preview: true);
+              },
+              icon: const Icon(Icons.restart_alt),
+              label: const Text('Sab sound reset karo'),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+class _SoundRow extends StatelessWidget {
+  final FeedbackKind kind;
+  const _SoundRow({required this.kind});
+  @override
+  Widget build(BuildContext context) {
+    final c = SoundSettings.of(kind);
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      leading: IconButton(
+        tooltip: 'Sun lo (preview)',
+        icon: const Icon(Icons.play_circle_fill, color: kPrimary),
+        onPressed: () => playFeedbackSound(kind, preview: true),
+      ),
+      title: Text(SoundSettings.label(kind),
+          style: const TextStyle(fontWeight: FontWeight.w700, color: kInk)),
+      subtitle: Text(c.enabled
+          ? 'Volume ${(c.volume * 100).round()}% · Pitch ${c.pitch.toStringAsFixed(2)}x · ${SoundSettings.tones[c.tone] ?? c.tone}'
+          : 'Band hai'),
+      trailing: Switch(
+        value: c.enabled,
+        onChanged: (v) => SoundSettings.update(kind, (x) => x.enabled = v),
+      ),
+      children: [
+        Row(children: [
+          const SizedBox(width: 84, child: Text('Volume')),
+          Expanded(child: Slider(
+            value: c.volume,
+            onChanged: (v) => SoundSettings.update(kind, (x) => x.volume = v, save: false),
+            onChangeEnd: (_) { SoundSettings.update(kind, (_) {}); playFeedbackSound(kind, preview: true); },
+          )),
+          SizedBox(width: 44, child: Text('${(c.volume * 100).round()}%')),
+        ]),
+        Row(children: [
+          const SizedBox(width: 84, child: Text('Pitch')),
+          Expanded(child: Slider(
+            value: c.pitch, min: 0.5, max: 2,
+            onChanged: (v) => SoundSettings.update(kind, (x) => x.pitch = v, save: false),
+            onChangeEnd: (_) { SoundSettings.update(kind, (_) {}); playFeedbackSound(kind, preview: true); },
+          )),
+          SizedBox(width: 44, child: Text('${c.pitch.toStringAsFixed(2)}x')),
+        ]),
+        Row(children: [
+          const SizedBox(width: 84, child: Text('Tone')),
+          Expanded(child: DropdownButton<String>(
+            value: SoundSettings.tones.containsKey(c.tone) ? c.tone : 'default',
+            isExpanded: true,
+            items: [
+              for (final e in SoundSettings.tones.entries)
+                DropdownMenuItem(value: e.key, child: Text(e.value)),
+            ],
+            onChanged: (v) {
+              if (v == null) return;
+              SoundSettings.update(kind, (x) => x.tone = v);
+              playFeedbackSound(kind, preview: true);
+            },
+          )),
+        ]),
+        const SizedBox(height: 6),
+      ],
+    );
+  }
+}
+
 
 class _Spec {
   final IconData icon;

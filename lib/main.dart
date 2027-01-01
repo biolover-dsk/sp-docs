@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'home.dart';
 import 'shell.dart';
+import 'feedback.dart';
 import 'part8.dart';
 import 'settings.dart';
 import 'theme.dart';
@@ -13,6 +14,7 @@ Future<void> main() async {
   PaintingBinding.instance.imageCache.maximumSizeBytes = 96 << 20;
   PaintingBinding.instance.imageCache.maximumSize = 120;
   await AppSettings.load();
+  await SoundSettings.load();
   // Galti ho to app band na ho, aasan message dikhe.
   FlutterError.onError = (details) {
     FlutterError.presentError(details);

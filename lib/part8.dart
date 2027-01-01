@@ -125,6 +125,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
             _tile('Sound', 'Light sound on every action', AppSettings.soundOn,
                 AppSettings.setSound, Icons.volume_up),
+            const SoundSettingsSection(),
             _tile('Animation', 'Small animation on every action',
                 AppSettings.animationOn, AppSettings.setAnimation,
                 Icons.auto_awesome),

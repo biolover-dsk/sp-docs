@@ -1046,14 +1046,9 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
   }
 
   Widget _pageView(DocPage page, int index) {
-    final deck = _doc!.deck;
-    if (deck != null && index < deck.slides.length) {
-      // PowerPoint jaisa: poori slide, original design, koi card nahi.
-      return _ZoomableSlide(
-        aspect: deck.aspect,
-        child: ExactSlideView(deck: deck, slide: deck.slides[index]),
-      );
-    }
+    // PPT khulne ka style sabse pehla wala card style hi hai (title,
+    // photo, bullets ek safed card me). Editing (pencil) aur 3-dot
+    // options waise ke waise hain; exact canvas sirf editor ke andar hai.
     final isSlide = _doc!.kind == 'Slides';
     final landscape =
         MediaQuery.of(context).size.width > MediaQuery.of(context).size.height;
@@ -1075,8 +1070,10 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
                 borderRadius: BorderRadius.circular(10),
                 child: ConstrainedBox(
                   constraints: BoxConstraints(
-                      maxHeight: MediaQuery.of(context).size.height *
-                          (landscape ? 0.52 : 0.42)),
+                      maxHeight: isSlide
+                          ? double.infinity
+                          : MediaQuery.of(context).size.height *
+                              (landscape ? 0.52 : 0.42)),
                   child: Image.memory(img, fit: BoxFit.contain),
                 ),
               ),
@@ -1110,9 +1107,8 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
         );
     final content = Container(
       // Slides hug the screen sides; documents keep a wider margin.
-      margin: EdgeInsets.fromLTRB(
-          isSlide ? 6 : 14, 8, isSlide ? 6 : 14, 8),
-      padding: EdgeInsets.all(isSlide ? 14 : 18),
+      margin: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+      padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         color: _paper,
         borderRadius: BorderRadius.circular(18),
@@ -1125,7 +1121,7 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
       // auto-fits the whole slide to the screen). Documents keep their
       // own inner scroll; images fit their aspect box.
       child: isSlide
-          ? column
+          ? SingleChildScrollView(child: column)
           : SingleChildScrollView(
               physics: _doc!.kind == 'Image'
                   ? const NeverScrollableScrollPhysics()
@@ -1355,8 +1351,7 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
   }
 }
 
-/// One exact PPTX slide (original PowerPoint design), auto-fit to
-/// the screen sides. Pinch zoom; at 1x swipe turns the page.
+/// Pehla wala PPT card, pinch zoom; at 1x swipe turns the page.
 class _ZoomableSlide extends StatefulWidget {
   final double aspect;
   final Widget child;
@@ -1384,11 +1379,8 @@ class _ZoomableSlideState extends State<_ZoomableSlide> {
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(builder: (ctx, box) {
-      final aspect = widget.aspect > 0 ? widget.aspect : 16 / 9;
-      // Exact slide size auto-fit to screen sides: portrait me width
-      // full, landscape me height full. Slide kabhi grow/reflow nahi hoti.
-      final fitW = math.min(box.maxWidth, box.maxHeight * aspect);
-      final fitH = fitW / aspect;
+      // Pehla wala card style: card poori available jagah leta hai,
+      // pinch zoom hai, 1x par swipe se page badalta hai.
       return InteractiveViewer(
         transformationController: _transform,
         minScale: 1,
@@ -1397,9 +1389,8 @@ class _ZoomableSlideState extends State<_ZoomableSlide> {
         boundaryMargin: const EdgeInsets.all(80),
         onInteractionUpdate: (_) => _syncZoom(),
         onInteractionEnd: (_) => _syncZoom(),
-        child: Center(
-          child: SizedBox(width: fitW, height: fitH, child: widget.child),
-        ),
+        child: SizedBox(
+            width: box.maxWidth, height: box.maxHeight, child: widget.child),
       );
     });
   }
