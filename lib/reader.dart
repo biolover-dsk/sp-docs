@@ -4282,10 +4282,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
       slider('Contrast', _contrast, 0.6, 1.6, (v) => _contrast = v),
       slider('Saturation', _saturation, 0, 1.8, (v) => _saturation = v),
       slider('Warmth', _warmth, -1, 1, (v) => _warmth = v),
-      slider('Auto-scroll', _autoSpeed, 5, 300, (v) => _autoSpeed = v),
       slider('Focus height', _focusHeight, 48, 220, (v) => _focusHeight = v),
       slider('Margin dim', _marginDim, 0, 0.8, (v) => _marginDim = v),
-      slider('Brightness', _brightness, 0.3, 1, (v) => _brightness = v),
     ]);
   }
 
@@ -4299,48 +4297,23 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _setLayout(mode);
       _toast(context, label);
     }
-    void autoAt(double speed) {
-      setState(() => _autoSpeed = speed);
-      _saveFeaturePrefs();
-      _startAutoScroll();
-    }
     final list = <(String, String, IconData, VoidCallback)>[];
     void add(String group, String title, IconData icon, VoidCallback action) =>
         list.add((group, title, icon, action));
 
     // Modes & filters (16)
-    for (final name in ['Normal', 'Paper', 'Sepia+', 'Dark', 'Night invert',
+    for (final name in ['Paper', 'Sepia+',
         'Grayscale', 'High contrast', 'Soft contrast', 'Warm', 'Cool',
         'Blue-light cut', 'Amber', 'Green tint', 'Rose', 'Cyan', 'Mono blue']) {
       add('Modes & filters', '$name mode', Icons.palette_outlined, () => filter(name));
     }
     // Layouts & navigation (16)
-    add('Layouts & navigation', 'Smooth scroll layout', Icons.bolt, () => layout(_LayoutMode.smooth, 'Smooth scroll'));
-    add('Layouts & navigation', 'Single page layout', Icons.description, () => layout(_LayoutMode.single, 'Single page'));
-    add('Layouts & navigation', 'Continuous scroll layout', Icons.view_day, () => layout(_LayoutMode.continuous, 'Continuous'));
-    add('Layouts & navigation', 'Two-page spread', Icons.book, () => layout(_LayoutMode.twoPage, 'Two-page'));
-    add('Layouts & navigation', 'Auto-scroll layout', Icons.play_circle_outline, () { layout(_LayoutMode.autoScroll, 'Auto-scroll'); _startAutoScroll(); });
-    add('Layouts & navigation', 'Text reflow layout', Icons.text_fields, () => layout(_LayoutMode.reflow, 'Reflow'));
-    add('Layouts & navigation', 'Split screen layout', Icons.vertical_split, () => layout(_LayoutMode.split, 'Split screen'));
-    add('Layouts & navigation', 'Go to page', Icons.numbers, _pageJumpDialog);
     add('Layouts & navigation', 'First page', Icons.first_page, () => _jumpTo(0));
     add('Layouts & navigation', 'Last page', Icons.last_page, () => _jumpTo(_pageCount - 1));
-    add('Layouts & navigation', 'Previous page', Icons.chevron_left, () { if (_current > 0) _jumpTo(_current - 1); });
-    add('Layouts & navigation', 'Next page', Icons.chevron_right, () { if (_current < _pageCount - 1) _jumpTo(_current + 1); });
     add('Layouts & navigation', 'Zoom in', Icons.zoom_in, () => _smoothKey.currentState?.zoomBy(1.25));
     add('Layouts & navigation', 'Zoom out', Icons.zoom_out, () => _smoothKey.currentState?.zoomBy(0.8));
     add('Layouts & navigation', 'Fit width', Icons.fit_screen, () => _smoothKey.currentState?.fitWidth());
-    add('Layouts & navigation', 'Thumbnails / Contents / Bookmarks', Icons.grid_view,
-        () => _scaffoldKey.currentState?.openDrawer());
     // Reading aids (16)
-    add('Reading aids', 'Auto-scroll slow (20 px/s)', Icons.play_arrow, () => autoAt(20));
-    add('Reading aids', 'Auto-scroll normal (40 px/s)', Icons.play_arrow, () => autoAt(40));
-    add('Reading aids', 'Auto-scroll fast (80 px/s)', Icons.fast_forward, () => autoAt(80));
-    add('Reading aids', 'Auto-scroll very fast (140 px/s)', Icons.fast_forward, () => autoAt(140));
-    add('Reading aids', 'Auto-scroll ultra (220 px/s)', Icons.rocket_launch, () => autoAt(220));
-    add('Reading aids', 'Pause auto-scroll', Icons.pause_circle, _stopAutoScroll);
-    add('Reading aids', 'Speed Reading (RSVP)', Icons.speed, _speedReading);
-    add('Reading aids', 'Focus ruler on/off', Icons.horizontal_rule, () { setState(() => _focusRuler = !_focusRuler); _saveFeaturePrefs(); });
     add('Reading aids', 'Reading guide line on/off', Icons.linear_scale, () { setState(() => _guideLine = !_guideLine); _saveFeaturePrefs(); });
     add('Reading aids', 'Tap zones (left/centre/right)', Icons.touch_app, () { setState(() => _tapZones = !_tapZones); _saveFeaturePrefs(); });
     add('Reading aids', 'Keyboard navigation on/off', Icons.keyboard, () => setState(() => _keyboardNav = !_keyboardNav));
@@ -4349,45 +4322,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
     add('Reading aids', 'Eye-rest reminder off', Icons.visibility_off, () => _eyeRest(0));
     add('Reading aids', 'Immersive (hide/show tools)', Icons.fullscreen, _toggleChrome);
     // Search, text & language (14)
-    add('Search, text & language', 'Search in PDF', Icons.search, _searchSheet);
-    add('Search, text & language', 'Read aloud (auto Hindi/English)', Icons.volume_up, _ttsSheet);
     add('Search, text & language', 'Copy this page text', Icons.copy, _copyPageText);
     add('Search, text & language', 'Dictionary (offline)', Icons.menu_book, _dictionaryPrompt);
     add('Search, text & language', 'Reflow bigger text', Icons.text_increase, () { layout(_LayoutMode.reflow, 'Reflow'); setState(() => _reflowFont = (_reflowFont + 2).clamp(13, 32)); });
     add('Search, text & language', 'Reflow smaller text', Icons.text_decrease, () { layout(_LayoutMode.reflow, 'Reflow'); setState(() => _reflowFont = (_reflowFont - 2).clamp(13, 32)); });
     add('Search, text & language', 'Reflow selectable text', Icons.select_all, () { layout(_LayoutMode.reflow, 'Reflow'); setState(() => _reflowSelectable = true); });
     add('Search, text & language', 'Reflow tap-a-word meaning', Icons.touch_app, () { layout(_LayoutMode.reflow, 'Reflow'); setState(() => _reflowSelectable = false); });
-    add('Search, text & language', 'Contents / outline', Icons.toc, () => _scaffoldKey.currentState?.openDrawer());
-    add('Search, text & language', 'File information', Icons.info_outline, _fileInfo);
-    add('Search, text & language', 'Open another PDF', Icons.folder_open, _pickPdf);
-    add('Search, text & language', 'Share PDF', Icons.share, _share);
-    add('Search, text & language', 'Print PDF', Icons.print, _print);
-    add('Search, text & language', 'Reader settings', Icons.tune, _settingsSheet);
     // Annotate & bookmarks (14)
-    add('Annotate & bookmarks', 'Pen (blue)', Icons.edit, () => _setTool(_Tool.pen, color: const Color(0xFF066CFF)));
-    add('Annotate & bookmarks', 'Pen (red)', Icons.edit, () => _setTool(_Tool.pen, color: const Color(0xFFE63946)));
-    add('Annotate & bookmarks', 'Highlighter (yellow)', Icons.highlight, () => _setTool(_Tool.highlighter, color: const Color(0xFFFFD60A), size: 14));
-    add('Annotate & bookmarks', 'Highlighter (green)', Icons.highlight, () => _setTool(_Tool.highlighter, color: const Color(0xFF7BF1A8), size: 14));
-    add('Annotate & bookmarks', 'Underline tool', Icons.format_underlined, () => _setTool(_Tool.underline));
-    add('Annotate & bookmarks', 'Strikethrough tool', Icons.strikethrough_s, () => _setTool(_Tool.strikethrough));
-    add('Annotate & bookmarks', 'Box / rectangle', Icons.crop_square, () => _setTool(_Tool.rect));
-    add('Annotate & bookmarks', 'Circle tool', Icons.circle_outlined, () => _setTool(_Tool.circle));
-    add('Annotate & bookmarks', 'Line tool', Icons.horizontal_rule, () => _setTool(_Tool.line));
-    add('Annotate & bookmarks', 'Arrow tool', Icons.arrow_forward, () => _setTool(_Tool.arrow));
-    add('Annotate & bookmarks', 'Sticky note', Icons.sticky_note_2_outlined, () => _setTool(_Tool.sticky));
-    add('Annotate & bookmarks', 'Eraser', Icons.cleaning_services_outlined, () => _setTool(_Tool.eraser));
-    add('Annotate & bookmarks', 'Bookmark this page (tagged)', Icons.bookmark_border, _addBookmark);
-    add('Annotate & bookmarks', 'Undo / Redo edits', Icons.undo, () { if (_undoStack.isNotEmpty) { _undo(); } else if (_redoStack.isNotEmpty) { _redo(); } });
     // Page & document (14)
-    add('Page & document', 'Add blank/photo page', Icons.note_add_outlined, () => _insertPageMenu(_current));
-    add('Page & document', 'Add photo on this page', Icons.add_photo_alternate_outlined, _addImageToPage);
-    add('Page & document', 'Rotate this page', Icons.rotate_right, _rotateCurrentPage);
-    add('Page & document', 'Crop this page (visual)', Icons.crop, _cropPageDialog);
-    add('Page & document', 'Save (Original / Copy)', Icons.save, _saveDialog);
-    add('Page & document', 'Back to reading (book)', Icons.menu_book, _exitToReading);
-    add('Page & document', 'Edit mode on this page', Icons.draw, () { _useEditLayout(); setState(() => _editMode = true); });
-    add('Page & document', 'Thin pen (2)', Icons.edit, () => _setTool(_Tool.pen, size: 2));
-    add('Page & document', 'Thick pen (12)', Icons.edit, () => _setTool(_Tool.pen, size: 12));
     add('Page & document', 'Split: same page both sides', Icons.vertical_split, () { setState(() { _splitA = _current; _splitB = _current; }); layout(_LayoutMode.split, 'Split'); });
     add('Page & document', 'Split: this + next page', Icons.vertical_split, () { setState(() { _splitA = _current; _splitB = math.min(_current + 1, _pageCount - 1); }); layout(_LayoutMode.split, 'Split'); });
     add('Page & document', 'Resume position saved', Icons.bookmark_added, () { _persistPosition(); _toast(context, 'Position saved: page ${_current + 1}'); });
@@ -4398,13 +4340,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
     add('Performance & accessibility', 'Clear page cache', Icons.cleaning_services, () { _rasterCache.clear(); _toast(context, 'Page cache cleared'); });
     add('Performance & accessibility', 'Clear text cache', Icons.text_snippet_outlined, () { _textCache.clear(); _toast(context, 'Text cache cleared'); });
     add('Performance & accessibility', 'Cache status', Icons.storage, () => _toast(context, 'Page cache ${_rasterCache.length} · Text cache ${_textCache.length} pages'));
-    add('Performance & accessibility', 'Brightness low', Icons.brightness_low, () => setState(() => _brightness = 0.55));
-    add('Performance & accessibility', 'Brightness full', Icons.brightness_high, () => setState(() => _brightness = 1));
-    add('Performance & accessibility', 'Keep screen on', Icons.screen_lock_portrait, () async { await _setKeepScreenOn(!_keepScreenOn); if (mounted) _toast(context, _keepScreenOn ? 'Keep screen on: ON — screen sleep nahi hogi' : 'Keep screen on: OFF'); });
     add('Performance & accessibility', 'Large reflow text (24)', Icons.format_size, () { layout(_LayoutMode.reflow, 'Reflow'); setState(() => _reflowFont = 24); });
-    add('Performance & accessibility', 'Focus ruler narrow', Icons.horizontal_rule, () => setState(() { _focusRuler = true; _focusHeight = 56; }));
-    add('Performance & accessibility', 'Focus ruler wide', Icons.horizontal_rule, () => setState(() { _focusRuler = true; _focusHeight = 170; }));
-    assert(list.length == 100, 'Reader features must be exactly 100, got ${list.length}');
+    // Additional Feature me sirf wahi hai jo bahar repeat nahi hota.
     return list;
   }
 
@@ -5386,11 +5323,48 @@ class _ReaderScreenState extends State<ReaderScreen> {
               PopupMenuButton<String>(
                 tooltip: 'More',
                 padding: const EdgeInsets.symmetric(horizontal: 7),
-                // 3-dot me sirf Additional Feature: baki saare naam
-                // (Speed Reading, Search, Save, Share…) usi ke andar
-                // hain, bahar duplicate nahi rakhe.
+                // 3-dot me sab rahega. Additional Feature ke andar
+                // bahar (top/bottom/3-dot/settings) wale repeat nahi hain.
                 onSelected: (v) {
-                  if (v == 'features') _featureHub();
+                  switch (v) {
+                    case 'features':
+                      _featureHub();
+                      break;
+                    case 'speedread':
+                      _speedReading();
+                      break;
+                    case 'autoscroll':
+                      _autoPlaying ? _stopAutoScroll() : _startAutoScroll();
+                      break;
+                    case 'focus':
+                      setState(() => _focusRuler = !_focusRuler);
+                      _saveFeaturePrefs();
+                      break;
+                    case 'bookmark':
+                      _addBookmark();
+                      break;
+                    case 'search':
+                      _searchSheet();
+                      break;
+                    case 'open':
+                      _pickPdf();
+                      break;
+                    case 'save':
+                      _saveDialog();
+                      break;
+                    case 'share':
+                      _share();
+                      break;
+                    case 'print':
+                      _print();
+                      break;
+                    case 'info':
+                      _fileInfo();
+                      break;
+                    case 'settings':
+                      _settingsSheet();
+                      break;
+                  }
                 },
                 itemBuilder: (_) => const [
                   PopupMenuItem(
@@ -5398,6 +5372,62 @@ class _ReaderScreenState extends State<ReaderScreen> {
                       child: ListTile(
                           leading: Icon(Icons.auto_awesome),
                           title: Text('Additional Feature'))),
+                  PopupMenuItem(
+                      value: 'speedread',
+                      child: ListTile(
+                          leading: Icon(Icons.speed),
+                          title: Text('Speed Reading'))),
+                  PopupMenuItem(
+                      value: 'autoscroll',
+                      child: ListTile(
+                          leading: Icon(Icons.play_circle_outline),
+                          title: Text('Auto-scroll on/off'))),
+                  PopupMenuItem(
+                      value: 'focus',
+                      child: ListTile(
+                          leading: Icon(Icons.horizontal_rule),
+                          title: Text('Focus ruler on/off'))),
+                  PopupMenuDivider(),
+                  PopupMenuItem(
+                      value: 'bookmark',
+                      child: ListTile(
+                          leading: Icon(Icons.bookmark_border),
+                          title: Text('Bookmark this page'))),
+                  PopupMenuItem(
+                      value: 'search',
+                      child: ListTile(
+                          leading: Icon(Icons.search),
+                          title: Text('Search in PDF'))),
+                  PopupMenuItem(
+                      value: 'open',
+                      child: ListTile(
+                          leading: Icon(Icons.folder_open),
+                          title: Text('Open another PDF'))),
+                  PopupMenuItem(
+                      value: 'save',
+                      child: ListTile(
+                          leading: Icon(Icons.save),
+                          title: Text('Save…'))),
+                  PopupMenuItem(
+                      value: 'share',
+                      child: ListTile(
+                          leading: Icon(Icons.share),
+                          title: Text('Share'))),
+                  PopupMenuItem(
+                      value: 'print',
+                      child: ListTile(
+                          leading: Icon(Icons.print),
+                          title: Text('Print'))),
+                  PopupMenuItem(
+                      value: 'info',
+                      child: ListTile(
+                          leading: Icon(Icons.info_outline),
+                          title: Text('File information'))),
+                  PopupMenuItem(
+                      value: 'settings',
+                      child: ListTile(
+                          leading: Icon(Icons.tune),
+                          title: Text('Reader settings'))),
                 ],
               ),
             ],
