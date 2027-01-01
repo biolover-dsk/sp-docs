@@ -113,8 +113,6 @@ Festival? festivalFor(DateTime now){
 final festivalPreview = ValueNotifier<FestivalKind?>(null);
 
 Festival? activeFestival(){
-  final preview=festivalPreview.value;
-  if(preview!=null) return _f[preview];
   if(!AppSettings.festivalOn.value) return null;
   return festivalFor(DateTime.now());
 }
@@ -469,72 +467,16 @@ void _drawBalloon(Canvas c,double x,double y,double r,Color col){
   c.drawPath(string,Paint()..color=col.withValues(alpha:0.7)..style=PaintingStyle.stroke..strokeWidth=1.2);
 }
 
-/// Settings section: festival theme on/off (automatic by date) plus a
-/// one-time preview picker (session only, not saved).
+/// Settings section: sirf festival theme on/off (default OFF).
+/// Preview section hata diya gaya hai.
 class FestivalSettingsCard extends StatelessWidget{
   const FestivalSettingsCard({super.key});
   @override Widget build(BuildContext context){
-    return Card(child:Padding(padding:const EdgeInsets.all(6),child:Column(children:[
-      ValueListenableBuilder<bool>(valueListenable:AppSettings.festivalOn,builder:(_,on,__)=>SwitchListTile(
+    return Card(child:Padding(padding:const EdgeInsets.all(6),
+      child:ValueListenableBuilder<bool>(valueListenable:AppSettings.festivalOn,builder:(_,on,__)=>SwitchListTile(
         secondary:const Icon(Icons.celebration,color:kPrimary),
         title:const Text('Festival theme',style:TextStyle(fontWeight:FontWeight.w700,color:kInk)),
         subtitle:Text(on?'Festival wale din side-wall theme, popup aur ? details':'Off by default — turn on for festival themes'),
-        value:on,onChanged:AppSettings.setFestival)),
-      ValueListenableBuilder<FestivalKind?>(valueListenable:festivalPreview,builder:(_,preview,__){
-        final f=preview==null?null:_f[preview];
-        return ListTile(
-          leading:Icon(f?.icon??Icons.lock_outline,color:f?.primary??kPrimary),
-          title:const Text('Preview festival theme',style:TextStyle(fontWeight:FontWeight.w700,color:kInk)),
-          subtitle:Text(f==null
-            ?'Developer only — PIN lagega'
-            :'Preview chal raha hai: ${f.name} · ${f.hindi}'),
-          trailing:f==null
-            ?const Icon(Icons.chevron_right)
-            :IconButton(tooltip:'Stop preview',icon:const Icon(Icons.close),
-                onPressed:()=>festivalPreview.value=null),
-          onTap:()=>_unlockPreview(context),
-        );
-      }),
-    ])));
-  }
-
-  /// Permanent developer lock: preview sirf developer PIN se khulega.
-  Future<void> _unlockPreview(BuildContext context) async {
-    final pin = await showPinDialog(context,
-        title: 'Developer PIN',
-        subtitle: 'Festival preview sirf developer ke liye hai.');
-    if (pin == null || !context.mounted) return;
-    if (!isPreviewPin(pin)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Galat PIN — preview nahi khula')));
-      return;
-    }
-    _pickPreview(context);
-  }
-
-  void _pickPreview(BuildContext context){
-    showModalBottomSheet<void>(context:context,showDragHandle:true,
-      isScrollControlled:true,builder:(ctx)=>SafeArea(child:SizedBox(
-        height:MediaQuery.of(ctx).size.height*0.72,
-        child:Column(children:[
-          const Padding(padding:EdgeInsets.fromLTRB(22,2,22,10),
-            child:Align(alignment:Alignment.centerLeft,child:Text('Preview festival theme',
-              style:TextStyle(fontSize:20,fontWeight:FontWeight.w900,color:kInk)))),
-          Expanded(child:ListView(children:[
-            for(final f in allFestivals)
-              ListTile(
-                leading:CircleAvatar(backgroundColor:f.primary.withValues(alpha:0.14),
-                  child:Icon(f.icon,color:f.primary,size:20)),
-                title:Text(f.name,style:const TextStyle(fontWeight:FontWeight.w700,color:kInk)),
-                subtitle:Text(f.hindi,style:const TextStyle(fontFamilyFallback:kFontFallback)),
-                trailing:festivalPreview.value==f.kind?const Icon(Icons.check,color:kPrimary):null,
-                onTap:(){
-                  festivalPreview.value=f.kind;
-                  Navigator.pop(ctx);
-                  showFestivalPopup(context,f);
-                },
-              ),
-          ])),
-        ]))));
+        value:on,onChanged:AppSettings.setFestival))));
   }
 }
