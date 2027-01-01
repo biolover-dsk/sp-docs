@@ -10,6 +10,8 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show compute;
+
 import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_tts/flutter_tts.dart';
@@ -19,6 +21,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 
 import 'errors.dart';
+import 'office_editor.dart';
 import 'resume.dart';
 import 'smart_tts.dart';
 import 'feedback.dart';
@@ -83,7 +86,8 @@ class ParsedDoc {
   final String kind; // Slides / Document / Spreadsheet / Text / Image
   final List<DocPage> pages;
   final String? note;
-  const ParsedDoc(this.kind, this.pages, {this.note});
+  final double aspect; // slide width/height for uncropped landscape fit
+  const ParsedDoc(this.kind, this.pages, {this.note, this.aspect = 16 / 9});
 }
 
 // ---------------------------------------------------------------------------
@@ -226,7 +230,13 @@ ParsedDoc _parsePptx(Uint8List bytes) {
       images: images,
     ));
   }
-  return ParsedDoc('Slides', pages);
+  var aspect = 16 / 9;
+  final pres = _zipText(z, 'ppt/presentation.xml') ?? '';
+  final sz = RegExp(r'<p:sldSz[^>]*cx="(\d+)"[^>]*cy="(\d+)"').firstMatch(pres);
+  if (sz != null) {
+    aspect = int.parse(sz.group(1)!) / int.parse(sz.group(2)!);
+  }
+  return ParsedDoc('Slides', pages, aspect: aspect);
 }
 
 ParsedDoc _parseDocx(Uint8List bytes) {
@@ -595,12 +605,20 @@ ParsedDoc _parseLegacy(Uint8List bytes, String ext) {
 
 enum _Mode { light, sepia, dark }
 
+ParsedDoc _parseInIsolate((Uint8List, String) args) =>
+    parseDocument(args.$1, args.$2);
+
 class OfficeReaderScreen extends StatefulWidget {
   final Uint8List bytes;
   final String name;
   final int? initialPage; // resume: open at this page
+  final String? originalPath;
   const OfficeReaderScreen(
-      {super.key, required this.bytes, required this.name, this.initialPage});
+      {super.key,
+      required this.bytes,
+      required this.name,
+      this.initialPage,
+      this.originalPath});
 
   @override
   State<OfficeReaderScreen> createState() => _OfficeReaderScreenState();
@@ -625,13 +643,17 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
   @override
   void initState() {
     super.initState();
-    try {
-      _doc = parseDocument(widget.bytes, widget.name);
-    } catch (e) {
-      _error = e.toString();
-    }
-    ResumeStore.remember(widget.name, widget.bytes,
-        page: widget.initialPage ?? 0);
+    // Parse off the UI thread: big PPTX from WhatsApp froze the first
+    // frame. Resume copy is deferred for the same reason.
+    compute(_parseInIsolate, (widget.bytes, widget.name)).then((doc) {
+      if (mounted) setState(() => _doc = doc);
+    }).catchError((Object e) {
+      if (mounted) setState(() => _error = '$e');
+    });
+    Future<void>.delayed(const Duration(seconds: 2), () {
+      ResumeStore.remember(widget.name, widget.bytes,
+          page: widget.initialPage ?? 0);
+    });
     if ((widget.initialPage ?? 0) > 0) {
       _page = widget.initialPage!;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -990,9 +1012,12 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
 
   Widget _pageView(DocPage page, int index) {
     final isSlide = _doc!.kind == 'Slides';
+    final landscape =
+        MediaQuery.of(context).size.width > MediaQuery.of(context).size.height;
     final content = Container(
-      margin: const EdgeInsets.fromLTRB(14, 10, 14, 10),
-      padding: const EdgeInsets.all(18),
+      margin: EdgeInsets.fromLTRB(
+          landscape && isSlide ? 6 : 14, 8, landscape && isSlide ? 6 : 14, 8),
+      padding: EdgeInsets.all(isSlide ? 14 : 18),
       decoration: BoxDecoration(
         color: _paper,
         borderRadius: BorderRadius.circular(18),
@@ -1020,7 +1045,12 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
             for (final img in page.images) ...[
               ClipRRect(
                 borderRadius: BorderRadius.circular(10),
-                child: Image.memory(img, fit: BoxFit.contain),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                      maxHeight: MediaQuery.of(context).size.height *
+                          (landscape ? 0.52 : 0.42)),
+                  child: Image.memory(img, fit: BoxFit.contain),
+                ),
               ),
               const SizedBox(height: 12),
             ],
@@ -1056,11 +1086,18 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
     // Documents/tables: normal vertical scrolling (text size in menu),
     // swipe left/right still turns pages.
     if (isSlide || _doc!.kind == 'Image') {
+      // Whole slide always fits (landscape me crop nahi): aspect-ratio
+      // box centred in the available space, pinch zoom on top.
       return InteractiveViewer(
         minScale: 1,
         maxScale: 5,
         panEnabled: true,
-        child: content,
+        child: Center(
+          child: AspectRatio(
+            aspectRatio: isSlide ? _doc!.aspect : 4 / 3,
+            child: content,
+          ),
+        ),
       );
     }
     return content;
@@ -1093,18 +1130,20 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (_error != null || _doc == null) {
+    if (_doc == null) {
       return Scaffold(
         appBar: AppBar(title: Text(widget.name)),
         body: PastelBackground(
           child: Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Text(
-                  'This file could not be opened.\n${_error ?? ''}',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(height: 1.5, color: kMuted)),
-            ),
+            child: _error == null
+                ? const CircularProgressIndicator()
+                : Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                        'This file could not be opened.\n$_error',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(height: 1.5, color: kMuted)),
+                  ),
           ),
         ),
       );
@@ -1128,6 +1167,20 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
           ],
         ),
         actions: [
+          if (['pptx', 'docx'].contains(fileExtension(widget.name)))
+            IconButton(
+                tooltip: 'Edit',
+                icon: const Icon(Icons.edit),
+                onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => fileExtension(widget.name) == 'pptx'
+                            ? PptxEditorScreen(
+                                bytes: widget.bytes, name: widget.name)
+                            : DocxEditorScreen(
+                                bytes: widget.bytes, name: widget.name),
+                      ),
+                    )),
           IconButton(
               tooltip: 'Search',
               icon: const Icon(Icons.search),

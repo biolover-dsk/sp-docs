@@ -965,7 +965,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _doc = doc;
       _pages = pages;
       _passwordUsed = password;
-      _current = 0;
+      _current = (widget.initialPage ?? 0).clamp(0, pages.isEmpty ? 0 : pages.length - 1);
       _splitA = 0;
       _splitB = pages.length > 1 ? 1 : 0;
       _edited = false;
@@ -986,9 +986,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _searchTotal = 0;
       _loading = false;
     });
-    _readToc();
-    ResumeStore.remember(name, working, page: widget.initialPage ?? 0);
-    await _restoreState();
+    // Fast open (WhatsApp VIEW): first page paints before TOC scan,
+    // resume-copy write and annotation restore compete for CPU/IO.
+    Future<void>.delayed(const Duration(milliseconds: 900), () async {
+      if (!mounted || !identical(_bytes, working)) return;
+      _readToc();
+      await _restoreState();
+      ResumeStore.remember(name, working, page: _current);
+    });
     if (_keepUndoOnLoad) {
       _keepUndoOnLoad = false;
     } else {

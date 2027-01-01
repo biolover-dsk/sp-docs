@@ -6,12 +6,10 @@
 // page PDFs. The old reader (pen, add page, rotate, crop, search...)
 // is still one tap away in reader.dart; this widget is only the
 // default *reading* surface.
-import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:pdfrx/pdfrx.dart';
 
 /// Reading colour modes for the smooth viewer.
@@ -95,9 +93,6 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
   late final ValueNotifier<int> _badgePage =
       ValueNotifier<int>(widget.initialPage + 1);
 
-  String? _filePath;
-  Object? _error;
-  int _prepareGen = 0; // stale async prepares must not win
   final Map<int, int> _appliedTurns = {}; // page -> extra turns in doc
 
   /// Apply widget.pageTurns to the open document. Only pages whose
@@ -152,7 +147,6 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
   @override
   void initState() {
     super.initState();
-    _prepareFile();
   }
 
   @override
@@ -161,10 +155,7 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
     if (!identical(old.bytes, widget.bytes) ||
         old.bytes.length != widget.bytes.length) {
       _appliedTurns.clear();
-      _filePath = null;
-      _error = null;
       _badgePage.value = widget.initialPage + 1;
-      _prepareFile();
     } else if (old.pageTurns.toString() != widget.pageTurns.toString()) {
       _applyTurns();
     }
@@ -174,33 +165,6 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
   void dispose() {
     _badgePage.dispose();
     super.dispose();
-  }
-
-  /// PdfViewer.file needs a real file; write the working bytes once to
-  /// the temp dir (reused when name+size already match).
-  Future<void> _prepareFile() async {
-    final gen = ++_prepareGen;
-    final bytes = widget.bytes;
-    try {
-      final dir = await getTemporaryDirectory();
-      final safe = widget.name.replaceAll(RegExp(r'[^\w\-]'), '_');
-      // Sampled checksum: name+length alone could reuse a stale file
-      // after a structural edit with the same byte length.
-      var hash = bytes.length;
-      for (var i = 0; i < bytes.length; i += 4096) {
-        hash = (hash * 31 + bytes[i]) & 0x7fffffff;
-      }
-      final file = File(
-          '${dir.path}/spdocs_smooth_${safe}_${bytes.length}_$hash.pdf');
-      if (!await file.exists() || await file.length() != bytes.length) {
-        await file.writeAsBytes(bytes, flush: true);
-      }
-      if (mounted && gen == _prepareGen) {
-        setState(() => _filePath = file.path);
-      }
-    } catch (e) {
-      if (mounted && gen == _prepareGen) setState(() => _error = e);
-    }
   }
 
   /// Go to a 0-based page (used by prev/next, search, bookmarks, TOC).
@@ -252,28 +216,18 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
 
   @override
   Widget build(BuildContext context) {
-    if (_error != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text('Could not open the smooth viewer.\n$_error',
-              textAlign: TextAlign.center),
-        ),
-      );
-    }
-    final path = _filePath;
-    if (path == null) {
-      return const Center(child: CircularProgressIndicator());
-    }
     return Stack(
       children: [
         Positioned.fill(
           // pdfrx 2.4.8 has no pageImageColorFilter; filter the surface.
           child: ColorFiltered(
             colorFilter: smoothColorFilter(widget.colorMode),
-            child: PdfViewer.file(
-            path,
-            key: ValueKey(path),
+            child: PdfViewer.data(
+            widget.bytes,
+            // Unique per working copy: structural edits reload, plain
+            // reopen of the same bytes reuses PDFium's cache.
+            sourceName: 'memory:${widget.name}-${widget.bytes.length}-${identityHashCode(widget.bytes)}',
+            key: ValueKey(identityHashCode(widget.bytes)),
             controller: _controller,
             params: PdfViewerParams(
               margin: 8,

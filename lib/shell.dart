@@ -62,6 +62,7 @@ class _MainShellState extends State<MainShell> {
 
   /// 0 = Reader (default), 1 = Tools.
   int _tab = 0;
+  bool _toolsBuilt = false;
   String _nickname = _defaultNickname;
   String? _photoPath;
 
@@ -79,7 +80,7 @@ class _MainShellState extends State<MainShell> {
 
   /// On app reopen: "Continue previous file or open new?"
   Future<void> _maybeResumePopup() async {
-    await Future<void>.delayed(const Duration(milliseconds: 900));
+    await Future<void>.delayed(const Duration(milliseconds: 2600));
     if (!mounted || _incomingOpened) return;
     final info = await ResumeStore.load();
     if (!mounted || info == null || _incomingOpened) return;
@@ -173,7 +174,7 @@ class _MainShellState extends State<MainShell> {
         MaterialPageRoute<void>(
           builder: (_) => sniffExtension(bytes, fileName) == 'pdf'
               ? ReaderScreen(initialBytes: bytes, initialName: fileName, originalPath: uri is String ? uri : null)
-              : OfficeReaderScreen(bytes: bytes, name: fileName),
+              : OfficeReaderScreen(bytes: bytes, name: fileName, originalPath: uri is String ? uri : null),
         ),
       );
     });
@@ -217,7 +218,7 @@ class _MainShellState extends State<MainShell> {
 
   void _selectTab(int index) {
     if (index == _tab) return;
-    setState(() => _tab = index);
+    setState(() { _tab = index; if (index == 1) _toolsBuilt = true; });
     _celebrateShell(
       context,
       kind: index == 0 ? FeedbackKind.open : FeedbackKind.tap,
@@ -599,9 +600,10 @@ class _MainShellState extends State<MainShell> {
         child: IndexedStack(
           index: _tab,
           children: [
-            // Reader is the default tab.
+            // Reader is the default tab. Tools builds lazily on first
+            // visit so cold start / WhatsApp open stays fast.
             ReaderDashboard(),
-            widget.tools,
+            if (_tab == 1 || _toolsBuilt) widget.tools else const SizedBox.shrink(),
           ],
         ),
       ),
