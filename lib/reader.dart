@@ -39,7 +39,7 @@ import 'dart:typed_data';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show Clipboard, ClipboardData, KeyDownEvent, LogicalKeyboardKey, MissingPluginException;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData, KeyDownEvent, LogicalKeyboardKey, MethodChannel, MissingPluginException;
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:image/image.dart' as img;
 import 'package:image_picker/image_picker.dart';
@@ -675,7 +675,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   _LayoutMode _layout = _LayoutMode.smooth; // Claude Part 1: pdfrx default
   bool _singleFromScroll = false; // single mode opened by tapping a page
   double _brightness = 1.0;
-  bool _keepScreenOn = false; // stored setting; see note in settings sheet
+  bool _keepScreenOn = false; // FLAG_KEEP_SCREEN_ON via native channel
   double _autoSpeed = 40; // px per second
   bool _autoPlaying = false;
   double _reflowFont = 17;
@@ -845,8 +845,28 @@ class _ReaderScreenState extends State<ReaderScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _start());
   }
 
+  /// Asli keep-screen-on: native FLAG_KEEP_SCREEN_ON. Reader khula
+  /// ho aur setting ON ho tabhi screen jagi rahegi; reader band
+  /// (dispose) hote hi flag hat jata hai, battery bachegi.
+  Future<void> _applyKeepScreenOn(bool on) async {
+    try {
+      await const MethodChannel('pdf_tools_shubh/gallery')
+          .invokeMethod('setKeepScreenOn', {'on': on});
+    } catch (_) {}
+  }
+
+  Future<void> _setKeepScreenOn(bool v) async {
+    setState(() => _keepScreenOn = v);
+    await _applyKeepScreenOn(v);
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setBool('reader_keep_on', v);
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
+    _applyKeepScreenOn(false);
     _persistTimer?.cancel();
     _liveStrokeNotifier.dispose();
     _liveTick.dispose();
@@ -1090,6 +1110,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     try {
       final p = await SharedPreferences.getInstance();
       _keepScreenOn = p.getBool('reader_keep_on') ?? false;
+      if (_keepScreenOn) _applyKeepScreenOn(true);
       _brightness = p.getDouble('reader_brightness') ?? 1.0;
       _filter = p.getString('reader_filter') ?? 'Normal';
       _contrast = p.getDouble('reader_contrast') ?? 1;
@@ -3831,14 +3852,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Keep screen on while reading'),
                     subtitle: const Text(
-                        'Saved as a preference. Note: this build has no '
-                        'wakelock plugin, so the phone may still sleep '
-                        'after its normal timeout.'),
+                        'ON ho to reader khula rehne tak screen '
+                        'sleep nahi hogi.'),
                     value: _keepScreenOn,
                     onChanged: (v) async {
                       refresh(() => _keepScreenOn = v);
-                      final p = await SharedPreferences.getInstance();
-                      await p.setBool('reader_keep_on', v);
+                      await _setKeepScreenOn(v);
                     },
                   ),
                   const SizedBox(height: 6),
@@ -4364,7 +4383,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     add('Performance & accessibility', 'Cache status', Icons.storage, () => _toast(context, 'Page cache ${_rasterCache.length} · Text cache ${_textCache.length} pages'));
     add('Performance & accessibility', 'Brightness low', Icons.brightness_low, () => setState(() => _brightness = 0.55));
     add('Performance & accessibility', 'Brightness full', Icons.brightness_high, () => setState(() => _brightness = 1));
-    add('Performance & accessibility', 'Keep screen on (preference)', Icons.screen_lock_portrait, () async { setState(() => _keepScreenOn = !_keepScreenOn); final p = await SharedPreferences.getInstance(); await p.setBool('reader_keep_on', _keepScreenOn); });
+    add('Performance & accessibility', 'Keep screen on', Icons.screen_lock_portrait, () async { await _setKeepScreenOn(!_keepScreenOn); if (mounted) _toast(context, _keepScreenOn ? 'Keep screen on: ON — screen sleep nahi hogi' : 'Keep screen on: OFF'); });
     add('Performance & accessibility', 'Large reflow text (24)', Icons.format_size, () { layout(_LayoutMode.reflow, 'Reflow'); setState(() => _reflowFont = 24); });
     add('Performance & accessibility', 'Focus ruler narrow', Icons.horizontal_rule, () => setState(() { _focusRuler = true; _focusHeight = 56; }));
     add('Performance & accessibility', 'Focus ruler wide', Icons.horizontal_rule, () => setState(() { _focusRuler = true; _focusHeight = 170; }));

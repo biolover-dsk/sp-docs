@@ -214,6 +214,20 @@ class MainActivity : FlutterFragmentActivity() {
                         }
                         result.success(true)
                     }
+                    "setKeepScreenOn" -> {
+                        // FLAG_KEEP_SCREEN_ON: reader me "Keep screen on"
+                        // ON ho to phone sleep nahi hoga. Reader band
+                        // hote hi Dart side se OFF bhej diya jata hai.
+                        val on = call.argument<Boolean>("on") ?: false
+                        if (on) {
+                            window.addFlags(
+                                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(
+                                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                        result.success(true)
+                    }
                     "appSize" -> {
                         try {
                             val apk = java.io.File(applicationInfo.sourceDir)
