@@ -5089,6 +5089,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Map<String, dynamic> _editedJob() => {
         'src': _bytes,
         'watermark': AppSettings.watermarkOn.value,
+        'watermarkText': AppSettings.watermarkText.value,
         'pages': [
           for (final r in _pages)
             {
@@ -5916,7 +5917,7 @@ Future<Uint8List> _buildEditedJob(Map<String, dynamic> job) async {
       g.translateTransform(size.width / 2, size.height / 2);
       g.rotateTransform(-35);
       g.setTransparency(0.12);
-      g.drawString(watermarkText,
+      g.drawString(job['watermarkText'] as String? ?? 'SHUBHAM KUMAWAT',
           PdfStandardFont(PdfFontFamily.helvetica, 42,
               style: PdfFontStyle.bold),
           brush: PdfSolidBrush(PdfColor(128, 128, 128)),

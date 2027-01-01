@@ -3,7 +3,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// App settings, saved on the phone (offline). UI language is English.
 class AppSettings {
+  static const defaultWatermarkText = 'SHUBHAM KUMAWAT';
   static final watermarkOn = ValueNotifier<bool>(true);
+  static final watermarkText = ValueNotifier<String>(defaultWatermarkText);
   static final soundOn = ValueNotifier<bool>(true);
   static final animationOn = ValueNotifier<bool>(true);
 
@@ -20,6 +22,8 @@ class AppSettings {
     try {
       final p = await SharedPreferences.getInstance();
       watermarkOn.value = p.getBool('watermark') ?? true;
+      final wm = (p.getString('watermarkText') ?? '').trim();
+      watermarkText.value = wm.isEmpty ? defaultWatermarkText : wm;
       soundOn.value = p.getBool('sound') ?? true;
       animationOn.value = p.getBool('animation') ?? true;
       hindi.value = false; // English UI (ignore any old saved value)
@@ -36,6 +40,14 @@ class AppSettings {
   }
 
   static void setWatermark(bool v) { watermarkOn.value = v; _save('watermark', v); }
+  static Future<void> setWatermarkText(String v) async {
+    final text = v.trim().isEmpty ? defaultWatermarkText : v.trim();
+    watermarkText.value = text;
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString('watermarkText', text);
+    } catch (_) {}
+  }
   static void setSound(bool v) { soundOn.value = v; _save('sound', v); }
   static void setAnimation(bool v) { animationOn.value = v; _save('animation', v); }
   static void setHindi(bool v) { hindi.value = false; _save('hindi', false); }

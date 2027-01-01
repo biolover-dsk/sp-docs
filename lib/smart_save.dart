@@ -1038,7 +1038,7 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('Watermark: $watermarkText'),
+                    title: Text('Watermark: $watermarkText'),
                     subtitle: const Text('Light diagonal mark on every page.'),
                     value: _watermark,
                     onChanged: _busy

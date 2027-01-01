@@ -2701,7 +2701,7 @@ class _ProImageScanPdfState extends State<ProImageScanPdf> {
                     display: '${maxDim.round()} px'),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Watermark: $watermarkText'),
+                  title: Text('Watermark: $watermarkText'),
                   value: watermark,
                   onChanged: (v) => setState(() => watermark = v),
                 ),

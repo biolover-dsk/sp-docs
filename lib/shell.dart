@@ -532,15 +532,18 @@ class _MainShellState extends State<MainShell> {
                 subtitle: '@shubham.kumawat__',
                 onTap: () => _openSupportLink('Instagram', _instagramUrl),
               ),
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 24),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 24),
                 child: Center(
-                  child: Text(
-                    'SP Docs Pro · SHUBHAM KUMAWAT',
-                    style: TextStyle(
-                      color: kMuted,
-                      letterSpacing: 2,
-                      fontWeight: FontWeight.bold,
+                  child: ValueListenableBuilder<String>(
+                    valueListenable: AppSettings.watermarkText,
+                    builder: (_, wm, __) => Text(
+                      'SP Docs Pro · $wm',
+                      style: const TextStyle(
+                        color: kMuted,
+                        letterSpacing: 2,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
                 ),

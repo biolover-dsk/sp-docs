@@ -28,6 +28,20 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
+  final _wmController =
+      TextEditingController(text: AppSettings.watermarkText.value);
+  @override
+  void dispose() { _wmController.dispose(); super.dispose(); }
+  Future<void> _saveWatermarkText() async {
+    await AppSettings.setWatermarkText(_wmController.text);
+    _wmController.text = AppSettings.watermarkText.value;
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Watermark: ${AppSettings.watermarkText.value}')));
+      setState(() {});
+    }
+  }
+
   Widget _tile(String title, String subtitle, ValueNotifier<bool> v,
       void Function(bool) set, IconData icon) {
     return ValueListenableBuilder<bool>(
@@ -57,9 +71,58 @@ class _SettingsPageState extends State<SettingsPage> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            _tile('Watermark', 'SHUBHAM KUMAWAT on every PDF',
-                AppSettings.watermarkOn, AppSettings.setWatermark,
-                Icons.water_drop),
+            ValueListenableBuilder<String>(
+              valueListenable: AppSettings.watermarkText,
+              builder: (_, wm, __) => _tile('Watermark', '$wm on every PDF',
+                  AppSettings.watermarkOn, AppSettings.setWatermark,
+                  Icons.water_drop),
+            ),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text('Watermark text',
+                        style: TextStyle(
+                            fontWeight: FontWeight.w700, color: kInk)),
+                    const SizedBox(height: 4),
+                    const Text(
+                        'Ye text save, home aur har output PDF me lagega.'),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _wmController,
+                      textCapitalization: TextCapitalization.characters,
+                      decoration: const InputDecoration(
+                        border: OutlineInputBorder(),
+                        hintText: 'SHUBHAM KUMAWAT',
+                        prefixIcon: Icon(Icons.water_drop),
+                      ),
+                      onSubmitted: (_) => _saveWatermarkText(),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(children: [
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: _saveWatermarkText,
+                          icon: const Icon(Icons.save),
+                          label: const Text('Save watermark'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton(
+                        onPressed: () async {
+                          _wmController.text =
+                              AppSettings.defaultWatermarkText;
+                          await _saveWatermarkText();
+                        },
+                        child: const Text('Reset'),
+                      ),
+                    ]),
+                  ],
+                ),
+              ),
+            ),
             _tile('Sound', 'Light sound on every action', AppSettings.soundOn,
                 AppSettings.setSound, Icons.volume_up),
             _tile('Animation', 'Small animation on every action',
@@ -79,14 +142,17 @@ class _SettingsPageState extends State<SettingsPage> {
                     'All tools work without internet. OCR/TTS language data may download once.'),
               ),
             ),
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 22),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 22),
               child: Center(
-                child: Text('SP Docs Pro · SHUBHAM KUMAWAT',
-                    style: TextStyle(
+                child: ValueListenableBuilder<String>(
+                  valueListenable: AppSettings.watermarkText,
+                  builder: (_, wm, __) => Text('SP Docs Pro · $wm',
+                    style: const TextStyle(
                         color: kMuted,
                         letterSpacing: 2,
                         fontWeight: FontWeight.bold)),
+                ),
               ),
             ),
           ],

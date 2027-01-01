@@ -5,7 +5,8 @@ import 'dart:ui';
 import 'package:flutter/foundation.dart' show compute;
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 
-import 'utils.dart' show watermarkText;
+import 'settings.dart';
+import 'utils.dart' show defaultWatermarkText;
 
 /// Heavy PDF work in background isolates. The UI thread only shows
 /// progress; page copying / watermarking / saving never freezes tools.
@@ -25,7 +26,7 @@ void _copyPage(PdfDocument src, PdfDocument out, int i, [int rotation = 0]) {
   };
 }
 
-void _watermark(PdfDocument doc) {
+void _watermark(PdfDocument doc, [String text = defaultWatermarkText]) {
   for (var i = 0; i < doc.pages.count; i++) {
     final page = doc.pages[i];
     final g = page.graphics;
@@ -35,7 +36,7 @@ void _watermark(PdfDocument doc) {
     g.rotateTransform(-35);
     g.setTransparency(0.12);
     g.drawString(
-      watermarkText,
+      text.isEmpty ? defaultWatermarkText : text,
       PdfStandardFont(PdfFontFamily.helvetica, 42, style: PdfFontStyle.bold),
       brush: PdfSolidBrush(PdfColor(128, 128, 128)),
       bounds: Rect.fromLTWH(-size.width / 2, -30, size.width, 60),
@@ -45,9 +46,9 @@ void _watermark(PdfDocument doc) {
   }
 }
 
-Future<Uint8List> _finish(PdfDocument out, bool watermark) async {
+Future<Uint8List> _finish(PdfDocument out, bool watermark, [String text = defaultWatermarkText]) async {
   try {
-    if (watermark) _watermark(out);
+    if (watermark) _watermark(out, text);
     return Uint8List.fromList(await out.save());
   } finally {
     out.dispose();
@@ -77,12 +78,12 @@ Future<Uint8List> _mergeJob(Map<String, dynamic> job) async {
       }
     }
   }
-  return _finish(out, job['watermark'] == true);
+  return _finish(out, job['watermark'] == true, job['watermarkText'] as String? ?? defaultWatermarkText);
 }
 
 Future<Uint8List> mergePdfFast(List<Uint8List> files,
         {required bool images, required bool watermark}) =>
-    compute(_mergeJob, {'files': files, 'images': images, 'watermark': watermark});
+    compute(_mergeJob, {'files': files, 'images': images, 'watermark': watermark, 'watermarkText': AppSettings.watermarkText.value});
 
 Future<Uint8List> _pagesJob(Map<String, dynamic> job) async {
   final src = PdfDocument(inputBytes: job['bytes'] as Uint8List);
@@ -96,7 +97,7 @@ Future<Uint8List> _pagesJob(Map<String, dynamic> job) async {
   } finally {
     src.dispose();
   }
-  return _finish(out, job['watermark'] == true);
+  return _finish(out, job['watermark'] == true, job['watermarkText'] as String? ?? defaultWatermarkText);
 }
 
 Future<Uint8List> extractPagesFast(Uint8List bytes, List<int> pages,
@@ -105,7 +106,7 @@ Future<Uint8List> extractPagesFast(Uint8List bytes, List<int> pages,
       'bytes': bytes,
       'pages': pages,
       'rotations': rotations,
-      'watermark': watermark,
+      'watermark': watermark, 'watermarkText': AppSettings.watermarkText.value,
     });
 
 /// Smart Save transform (page size / watermark / password / light
@@ -142,7 +143,7 @@ Future<Uint8List> _smartTransformJob(Map<String, dynamic> job) async {
     out = PdfDocument(inputBytes: bytes);
   }
   try {
-    if (job['watermark'] == true) _watermark(out);
+    if (job['watermark'] == true) _watermark(out, job['watermarkText'] as String? ?? defaultWatermarkText);
     if (job['bestCompression'] == true) {
       out.compressionLevel = PdfCompressionLevel.best;
     }
@@ -167,7 +168,7 @@ Future<Uint8List> smartTransformFast(Uint8List bytes,
       'bytes': bytes,
       'targetW': target?.width,
       'targetH': target?.height,
-      'watermark': watermark,
+      'watermark': watermark, 'watermarkText': AppSettings.watermarkText.value,
       'password': password,
       'bestCompression': bestCompression,
     });

@@ -6,6 +6,7 @@ import 'pages.dart';
 import 'part6.dart';
 import 'part7.dart';
 import 'part8.dart';
+import 'settings.dart';
 import 'password.dart';
 import 'pro_tools.dart';
 import 'theme.dart';
@@ -155,11 +156,14 @@ class Home extends StatelessWidget {
           _tool(context, LogoKind.readAloud, 'Read aloud', Colors.deepOrange, const ReadAloudTool()),
           _tool(context, LogoKind.batch, 'Batch', Colors.indigo, const BatchTool()),
         ]),
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 28),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 28),
           child: Center(
-            child: Text('SHUBHAM KUMAWAT',
-                style: TextStyle(color: kMuted, letterSpacing: 3, fontWeight: FontWeight.bold)),
+            child: ValueListenableBuilder<String>(
+              valueListenable: AppSettings.watermarkText,
+              builder: (_, wm, __) => Text(wm,
+                  style: const TextStyle(color: kMuted, letterSpacing: 3, fontWeight: FontWeight.bold)),
+            ),
           ),
         ),
       ],

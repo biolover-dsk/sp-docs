@@ -13,7 +13,9 @@ import 'feedback.dart';
 import 'settings.dart';
 import 'smart_save.dart' show showSmartSaveSheet, showGenericSaveSheet;
 
-const watermarkText = 'SHUBHAM KUMAWAT';
+const defaultWatermarkText = 'SHUBHAM KUMAWAT';
+/// Settings me jo text set hai wahi har jagah (save/home/output).
+String get watermarkText => AppSettings.watermarkText.value;
 
 /// Photo watermark: agar assets/me.jpg rakhi ho to photo halki opacity me
 /// ghuma kar lagegi, warna naam wala text watermark lagega.
