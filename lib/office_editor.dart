@@ -10,6 +10,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' show instantiateImageCodec;
 
 import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
@@ -1539,6 +1540,9 @@ class _PptxEditorScreenState extends State<PptxEditorScreen> {
   String? _error;
   int _slide = 0;
   SlideEl? _selected;
+  SlideEl? _editing; // direct inline text edit (dialog nahi)
+  TextEditingController? _editCtrl;
+  final FocusNode _editFocus = FocusNode();
   bool _busy = false;
   final List<List<DeckSlide>> _undo = [];
   final List<List<DeckSlide>> _redo = [];
@@ -1572,6 +1576,7 @@ class _PptxEditorScreenState extends State<PptxEditorScreen> {
   }
 
   Future<void> _save({required bool pdf}) async {
+    _commitInlineEdit();
     if (_busy) return;
     setState(() => _busy = true);
     try {
@@ -1693,15 +1698,36 @@ class _PptxEditorScreenState extends State<PptxEditorScreen> {
         await ImagePicker().pickImage(source: ImageSource.gallery);
     if (picked == null) return;
     final bytes = await picked.readAsBytes();
+    // Image form fix: photo ka asli aspect ratio rakho, slide par
+    // kheench kar (stretch) form bigaadna nahi hai.
+    var iw = 4.0, ih = 3.0;
+    try {
+      final codec = await instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      iw = frame.image.width.toDouble();
+      ih = frame.image.height.toDouble();
+      frame.image.dispose();
+      codec.dispose();
+    } catch (_) {}
+    final aspect = _deck?.aspect ?? 16 / 9;
+    var w = 0.55;
+    var h = w * aspect * ih / iw;
+    if (h > 0.72) { h = 0.72; w = h / (aspect * ih / iw); }
     _snapshot();
     setState(() {
       if (replace && _selected?.type == 'image') {
-        _selected!.image = bytes;
-        _selected!.mediaPath = null;
-        _selected!.isNew = false;
+        final e = _selected!;
+        e.image = bytes;
+        e.mediaPath = null;
+        e.isNew = false;
+        e.cropL = e.cropT = e.cropR = e.cropB = 0;
+        // Nayi photo ke form ke hisab se box height adjust karo.
+        e.h = (e.w * aspect * ih / iw).clamp(0.05, 0.9);
+        if (e.y + e.h > 1) e.y = math.max(0, 1 - e.h);
       } else {
         final e = SlideEl(
-            id: _nextId, type: 'image', x: 0.25, y: 0.25, w: 0.5, h: 0.5,
+            id: _nextId, type: 'image',
+            x: (1 - w) / 2, y: (1 - h) / 2, w: w, h: h,
             image: bytes, isNew: true);
         _current.elements.add(e);
         _selected = e;
@@ -1709,32 +1735,33 @@ class _PptxEditorScreenState extends State<PptxEditorScreen> {
     });
   }
 
-  Future<void> _editText(SlideEl e) async {
-    final ctrl = TextEditingController(text: e.text);
-    final result = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Edit text'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          maxLines: 6,
-          decoration: const InputDecoration(hintText: 'Type here…'),
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, ctrl.text),
-              child: const Text('Done')),
-        ],
-      ),
-    );
-    if (result != null && mounted) {
-      _snapshot();
-      setState(() { e.text = result; e.paras = [for (final line in result.split('\n')) SlidePara([SlideRun(line, size: e.fontSize, bold: e.bold, color: e.textColor)], align: e.align)]; });
-    }
+  /// Direct text edit: text par tap karte hi wahi slide par likho,
+  /// alag dialog/form nahi khulta. Bahar tap / Done = save.
+  void _editText(SlideEl e) {
+    if (identical(_editing, e)) return;
+    _commitInlineEdit();
+    _snapshot();
+    _editCtrl?.dispose();
+    _editCtrl = TextEditingController(text: e.text);
+    setState(() { _selected = e; _editing = e; });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _editFocus.requestFocus();
+    });
+  }
+
+  void _commitInlineEdit() {
+    final e = _editing;
+    if (e == null) return;
+    final result = _editCtrl?.text ?? e.text;
+    e.text = result;
+    e.paras = [
+      for (final line in result.split('\n'))
+        SlidePara(
+            [SlideRun(line, size: e.fontSize, bold: e.bold, color: e.textColor)],
+            align: e.align)
+    ];
+    _editing = null;
+    if (mounted) setState(() {});
   }
 
   Future<void> _editNotes() async {
@@ -1767,6 +1794,7 @@ class _PptxEditorScreenState extends State<PptxEditorScreen> {
   }
 
   void _slideOp(String op) {
+    _commitInlineEdit();
     _snapshot();
     setState(() {
       final slides = _deck!.slides;
@@ -1806,9 +1834,46 @@ class _PptxEditorScreenState extends State<PptxEditorScreen> {
 
   Widget _elementView(SlideEl e, Size canvas, Widget exactChild) {
     final selected = identical(e, _selected);
+    if (identical(e, _editing)) {
+      final pt = _ptScale(_deck!, canvas);
+      return Material(
+        color: Colors.white.withValues(alpha: 0.92),
+        child: TextField(
+          controller: _editCtrl,
+          focusNode: _editFocus,
+          maxLines: null,
+          expands: true,
+          textAlign: e.align,
+          textAlignVertical: TextAlignVertical.top,
+          style: TextStyle(
+              fontSize: (e.fontSize * pt).clamp(10, 72),
+              fontWeight: e.bold ? FontWeight.bold : FontWeight.normal,
+              color: e.textColor,
+              height: 1.15),
+          decoration: InputDecoration(
+            isDense: true,
+            contentPadding: const EdgeInsets.all(6),
+            border: OutlineInputBorder(
+                borderSide: BorderSide(color: kPrimary, width: 2)),
+            focusedBorder: OutlineInputBorder(
+                borderSide: BorderSide(color: kPrimary, width: 2)),
+          ),
+          onTapOutside: (_) => _commitInlineEdit(),
+          onSubmitted: (_) => _commitInlineEdit(),
+        ),
+      );
+    }
     final child = exactChild;
     return GestureDetector(
-        onTap: () => setState(() => _selected = e),
+        onTap: () {
+          // Direct text: chuna hua text dobara tap = wahi edit shuru.
+          if (selected && e.type != 'image') {
+            _editText(e);
+          } else {
+            _commitInlineEdit();
+            setState(() => _selected = e);
+          }
+        },
         onDoubleTap: () {
           setState(() => _selected = e);
           if (e.type == 'image') {
@@ -2542,6 +2607,7 @@ class _DocxEditorScreenState extends State<DocxEditorScreen> {
   }
 
   Future<void> _save({required bool pdf}) async {
+    _commitInlineEdit();
     if (_busy) return;
     setState(() => _busy = true);
     try {

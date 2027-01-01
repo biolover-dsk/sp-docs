@@ -4,7 +4,7 @@
 import 'dart:typed_data';
 import 'dart:ui' show Rect;
 import 'package:flutter/material.dart';
-import 'package:pdfrx/pdfrx.dart';
+import 'package:pdfrx/pdfrx.dart' hide PdfDocument;
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 import 'theme.dart';
 
@@ -211,7 +211,7 @@ Uint8List buildManualPdf() {
     // Diagram: 3 boxes arrow se jude hue
     final bw = (size.width - 56) / 3;
     for (var i = 0; i < 3; i++) {
-      final x = i * (bw + 28);
+      final double x = i * (bw + 28);
       page.graphics.drawRectangle(
           brush: boxBrush, pen: boxPen, bounds: Rect.fromLTWH(x, y, bw, 46));
       page.graphics.drawString(s.diagram[i], smallFont,
@@ -306,7 +306,7 @@ class _AppManualPageState extends State<AppManualPage> {
       _searcher.resetTextSearch();
       return;
     }
-    await _searcher.startTextSearch(q.trim());
+    _searcher.startTextSearch(q.trim());
   }
 
   @override
