@@ -1014,22 +1014,7 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
     final isSlide = _doc!.kind == 'Slides';
     final landscape =
         MediaQuery.of(context).size.width > MediaQuery.of(context).size.height;
-    final content = Container(
-      margin: EdgeInsets.fromLTRB(
-          landscape && isSlide ? 6 : 14, 8, landscape && isSlide ? 6 : 14, 8),
-      padding: EdgeInsets.all(isSlide ? 14 : 18),
-      decoration: BoxDecoration(
-        color: _paper,
-        borderRadius: BorderRadius.circular(18),
-        boxShadow: const [
-          BoxShadow(color: Color(0x22000000), blurRadius: 14, offset: Offset(0, 4))
-        ],
-      ),
-      child: SingleChildScrollView(
-        physics: (isSlide || _doc!.kind == 'Image')
-            ? const NeverScrollableScrollPhysics()
-            : const AlwaysScrollableScrollPhysics(),
-        child: Column(
+    final column = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (page.title.isNotEmpty) ...[
@@ -1079,24 +1064,41 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
                 page.table == null)
               Text('(Blank page)', style: TextStyle(color: _ink)),
           ],
-        ),
+        );
+    final content = Container(
+      margin: EdgeInsets.fromLTRB(
+          landscape && isSlide ? 6 : 14, 8, landscape && isSlide ? 6 : 14, 8),
+      padding: EdgeInsets.all(isSlide ? 14 : 18),
+      decoration: BoxDecoration(
+        color: _paper,
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: const [
+          BoxShadow(
+              color: Color(0x22000000), blurRadius: 14, offset: Offset(0, 4))
+        ],
       ),
+      // Slides: natural height, never clipped (see _ZoomableSlide, which
+      // scrolls when the slide is taller than the screen). Documents keep
+      // their own inner scroll; images fit their aspect box.
+      child: isSlide
+          ? column
+          : SingleChildScrollView(
+              physics: _doc!.kind == 'Image'
+                  ? const NeverScrollableScrollPhysics()
+                  : const AlwaysScrollableScrollPhysics(),
+              child: column,
+            ),
     );
-    // Slides/images: pinch zoom + pan, swipe turns the page.
-    // Documents/tables: normal vertical scrolling (text size in menu),
-    // swipe left/right still turns pages.
-    if (isSlide || _doc!.kind == 'Image') {
-      // Whole slide always fits (landscape me crop nahi): aspect-ratio
-      // box centred in the available space, pinch zoom on top.
+    if (isSlide) {
+      return _ZoomableSlide(aspect: _doc!.aspect, child: content);
+    }
+    if (_doc!.kind == 'Image') {
       return InteractiveViewer(
         minScale: 1,
         maxScale: 5,
         panEnabled: true,
         child: Center(
-          child: AspectRatio(
-            aspectRatio: isSlide ? _doc!.aspect : 4 / 3,
-            child: content,
-          ),
+          child: AspectRatio(aspectRatio: 4 / 3, child: content),
         ),
       );
     }
@@ -1306,5 +1308,74 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
         ],
       ),
     );
+  }
+}
+
+/// One PPTX slide, fully visible in portrait and landscape.
+///
+/// The slide card is at least the deck's aspect-ratio height (16:9, 4:3…)
+/// fitted to the screen, but it grows to its natural content height when
+/// the text/images need more room — nothing is clipped at the bottom.
+/// If the grown slide is taller than the screen it scrolls vertically.
+/// Pinch zoom still works; while zoomed in, one finger pans the slide,
+/// and at 1x one finger scrolls (left/right swipe still turns the page).
+class _ZoomableSlide extends StatefulWidget {
+  final double aspect;
+  final Widget child;
+  const _ZoomableSlide({required this.aspect, required this.child});
+
+  @override
+  State<_ZoomableSlide> createState() => _ZoomableSlideState();
+}
+
+class _ZoomableSlideState extends State<_ZoomableSlide> {
+  final _transform = TransformationController();
+  bool _zoomed = false;
+
+  @override
+  void dispose() {
+    _transform.dispose();
+    super.dispose();
+  }
+
+  void _syncZoom() {
+    final zoomed = _transform.value.getMaxScaleOnAxis() > 1.01;
+    if (zoomed != _zoomed) setState(() => _zoomed = zoomed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (ctx, box) {
+      final aspect = widget.aspect > 0 ? widget.aspect : 16 / 9;
+      // Aspect-fit: width-limited in portrait, height-limited in landscape.
+      final fitW = math.min(box.maxWidth, box.maxHeight * aspect);
+      final fitH = fitW / aspect;
+      return InteractiveViewer(
+        transformationController: _transform,
+        minScale: 1,
+        maxScale: 5,
+        // At 1x let the vertical scroll (and PageView swipe) have the
+        // finger; zoomed in, pan around the slide instead.
+        panEnabled: _zoomed,
+        boundaryMargin: const EdgeInsets.all(80),
+        onInteractionUpdate: (_) => _syncZoom(),
+        onInteractionEnd: (_) => _syncZoom(),
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: box.maxHeight),
+            child: Center(
+              child: SizedBox(
+                width: fitW,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: fitH),
+                  child: widget.child,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    });
   }
 }
