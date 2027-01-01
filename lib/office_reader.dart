@@ -608,6 +608,7 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
   String _query = '';
   Set<int> _bookmarks = {};
   bool _speaking = false;
+  bool _pptExact = true; // PowerPoint exact / Card toggle, yaad rehta hai
   final FlutterTts _tts = FlutterTts();
   final SmartTts _smartTts = SmartTts();
 
@@ -635,6 +636,7 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
       });
     }
     _loadBookmarks();
+    SharedPreferences.getInstance().then((p){ if(mounted) setState(()=>_pptExact=p.getBool('ppt_view_exact')??true); }).catchError((_){});
     _tts.setCompletionHandler(() {
       if (mounted) setState(() => _speaking = false);
     });
@@ -690,6 +692,13 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
         _Mode.dark => const Color(0xFF241F31),
       };
   Color get _ink => _mode == _Mode.dark ? const Color(0xFFF1ECFF) : kInk;
+
+  Future<void> _setPptExact(bool v) async {
+    setState(() => _pptExact = v);
+    showActionFeedback(context, FeedbackKind.open,
+        message: v ? 'PowerPoint style' : 'Card style', big: false);
+    try { final p = await SharedPreferences.getInstance(); await p.setBool('ppt_view_exact', v); } catch (_) {}
+  }
 
   void _goTo(int page) {
     final count = _doc?.pages.length ?? 0;
@@ -1052,6 +1061,18 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
     final isSlide = _doc!.kind == 'Slides';
     final landscape =
         MediaQuery.of(context).size.width > MediaQuery.of(context).size.height;
+    final deck = _doc!.deck;
+    if (isSlide && _pptExact && deck != null && index < deck.slides.length) {
+      // PowerPoint exact: original size/design/font/colour, screen sides
+      // tak full fit (portrait width-full, landscape height-full), pinch zoom.
+      return LayoutBuilder(builder: (ctx, box) {
+        final w = math.min(box.maxWidth, box.maxHeight * deck.aspect);
+        return InteractiveViewer(
+          minScale: 1, maxScale: 5,
+          child: Center(child: SizedBox(width: w, child: ExactSlideView(deck: deck, slide: deck.slides[index]))),
+        );
+      });
+    }
     final column = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1059,7 +1080,7 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
               _highlighted(
                   page.title,
                   TextStyle(
-                      fontSize: isSlide ? _fontSize + 9 : _fontSize + 5,
+                      fontSize: isSlide ? _fontSize + 13 : _fontSize + 5,
                       fontWeight: FontWeight.w800,
                       color: _ink,
                       height: 1.25)),
@@ -1096,7 +1117,7 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
                       : _highlighted(
                           isSlide ? '•  $para' : para,
                           TextStyle(
-                              fontSize: _fontSize, color: _ink, height: 1.45)),
+                              fontSize: isSlide ? _fontSize + 3 : _fontSize, color: _ink, height: 1.55)),
                 ),
             if (page.title.isEmpty &&
                 page.paragraphs.isEmpty &&
@@ -1107,8 +1128,8 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
         );
     final content = Container(
       // Slides hug the screen sides; documents keep a wider margin.
-      margin: const EdgeInsets.fromLTRB(14, 10, 14, 10),
-      padding: const EdgeInsets.all(18),
+      margin: EdgeInsets.fromLTRB(isSlide?6:14, isSlide?6:10, isSlide?6:14, isSlide?6:10),
+      padding: EdgeInsets.all(isSlide?22:18),
       decoration: BoxDecoration(
         color: _paper,
         borderRadius: BorderRadius.circular(18),
@@ -1223,6 +1244,11 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
                                 bytes: widget.bytes, name: widget.name),
                       ),
                     )),
+          if (doc.kind == 'Slides' && doc.deck != null)
+            IconButton(
+                tooltip: _pptExact ? 'Card style' : 'PowerPoint style',
+                icon: Icon(_pptExact ? Icons.view_agenda_outlined : Icons.slideshow),
+                onPressed: () => _setPptExact(!_pptExact)),
           IconButton(
               tooltip: 'Search',
               icon: const Icon(Icons.search),
@@ -1250,6 +1276,10 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
                   setState(() => _mode = _Mode.sepia);
                 case 'dark':
                   setState(() => _mode = _Mode.dark);
+                case 'ppt_exact':
+                  _setPptExact(true);
+                case 'ppt_card':
+                  _setPptExact(false);
                 case 'bigger':
                   setState(() => _fontSize = math.min(26, _fontSize + 2));
                 case 'smaller':
@@ -1266,6 +1296,8 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
               PopupMenuItem(value: 'sepia', child: Text('Sepia mode')),
               PopupMenuItem(value: 'dark', child: Text('Dark mode')),
               PopupMenuDivider(),
+              PopupMenuItem(value: 'ppt_exact', child: Text('PPT: PowerPoint style')),
+              PopupMenuItem(value: 'ppt_card', child: Text('PPT: Card style')),
               PopupMenuItem(value: 'bigger', child: Text('Bigger text')),
               PopupMenuItem(value: 'smaller', child: Text('Smaller text')),
             ],
