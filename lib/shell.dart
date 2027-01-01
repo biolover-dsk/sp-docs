@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'feedback.dart';
+import 'festival.dart' show festivalCentreAllowed;
 import 'office_reader.dart';
 import 'part6.dart' show Library;
 import 'part8.dart';
@@ -219,6 +220,7 @@ class _MainShellState extends State<MainShell> {
   void _selectTab(int index) {
     if (index == _tab) return;
     setState(() { _tab = index; if (index == 1) _toolsBuilt = true; });
+    festivalCentreAllowed.value = index == 0; // centre motifs: Reader tab only
     _celebrateShell(
       context,
       kind: index == 0 ? FeedbackKind.open : FeedbackKind.tap,

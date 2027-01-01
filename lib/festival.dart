@@ -107,11 +107,22 @@ Festival? festivalFor(DateTime now){
   if(nth(8,DateTime.sunday,1)) return _f[FestivalKind.friendship];
   return null;
 }
+/// One-time preview chosen in Settings. Session only (never saved):
+/// closing and reopening the app returns to the real date's theme.
+final festivalPreview = ValueNotifier<FestivalKind?>(null);
+
 Festival? activeFestival(){
+  final preview=festivalPreview.value;
+  if(preview!=null) return _f[preview];
   if(!AppSettings.festivalOn.value) return null;
   return festivalFor(DateTime.now());
 }
 List<Festival> get allFestivals=>_f.values.toList();
+
+/// True only on the Reader tab/page. Festival decoration stays on the
+/// side walls everywhere; at most two tiny motifs may drift near the
+/// centre, and only while this is true. All other pages: sides only.
+final festivalCentreAllowed = ValueNotifier<bool>(true);
 
 ThemeData festivalTheme(ThemeData base,Festival? f){
   if(f==null) return base;
@@ -153,26 +164,43 @@ class _FestivalGateState extends State<FestivalGate>{
     if(mounted) showFestivalPopup(context,f);
   }
   @override Widget build(BuildContext context){
-    return ValueListenableBuilder<bool>(valueListenable:AppSettings.festivalOn,builder:(_,__,___){
+    return ValueListenableBuilder<bool>(valueListenable:AppSettings.festivalOn,builder:(_,__,___)=>
+      ValueListenableBuilder<FestivalKind?>(valueListenable:festivalPreview,builder:(_,___,____)=>
+      ValueListenableBuilder<bool>(valueListenable:festivalCentreAllowed,builder:(_,centre,__){
       final f=activeFestival();
       return Stack(children:[widget.child,
-        if(f!=null) Positioned.fill(child:IgnorePointer(child:_LiveFestivalTheme(f))),
+        if(f!=null) Positioned.fill(child:IgnorePointer(child:_LiveFestivalTheme(f,allowCentre:centre))),
         if(f!=null) Positioned(left:14,bottom:92,child:SafeArea(child:FloatingActionButton.small(
           heroTag:'festivalHelp',backgroundColor:f.primary,foregroundColor:Colors.white,
           tooltip:'${f.name} — kya hai, kyu manaya jata hai?',
           onPressed:()=>showFestivalDetails(context,f),
           child:const Text('?',style:TextStyle(fontSize:22,fontWeight:FontWeight.w900))))),
       ]);
-    });
+    })));
   }
 }
 
-/// Full-screen live festival theme: colour wash, garland frame and the
-/// festival's own animated motifs over the whole app (touch passes through).
-/// Diwali = diyas + fireworks, Holi = gulal, Makar = kites, flag days =
-/// tricolour, New Year = balloons, etc. Next day it is gone automatically.
+/// Decoration overlay for a pushed reader page: side walls plus at
+/// most two tiny centre motifs. Touch passes through.
+class FestivalReaderDecoration extends StatelessWidget{
+  const FestivalReaderDecoration({super.key});
+  @override Widget build(BuildContext context)=>
+    ValueListenableBuilder<bool>(valueListenable:AppSettings.festivalOn,builder:(_,__,___)=>
+    ValueListenableBuilder<FestivalKind?>(valueListenable:festivalPreview,builder:(_,___,____){
+      final f=activeFestival();
+      if(f==null) return const SizedBox.shrink();
+      return IgnorePointer(child:_LiveFestivalTheme(f,allowCentre:true));
+    }));
+}
+
+/// Live festival decoration kept on the side walls only (left/right
+/// edges): garland dots and the festival's animated motifs travel up
+/// or down the walls, never across the middle. Only on the reader
+/// page may two tiny motifs drift near the centre. Touch passes
+/// through; next day it is gone automatically.
 class _LiveFestivalTheme extends StatefulWidget{
-  final Festival f; const _LiveFestivalTheme(this.f);
+  final Festival f; final bool allowCentre;
+  const _LiveFestivalTheme(this.f,{this.allowCentre=false});
   @override State<_LiveFestivalTheme> createState()=>_LiveFestivalThemeState();
 }
 class _LiveFestivalThemeState extends State<_LiveFestivalTheme> with SingleTickerProviderStateMixin{
@@ -180,42 +208,59 @@ class _LiveFestivalThemeState extends State<_LiveFestivalTheme> with SingleTicke
   @override void initState(){super.initState(); if(AppSettings.animationOn.value) _c.repeat();}
   @override void dispose(){_c.dispose();super.dispose();}
   @override Widget build(BuildContext context)=>AnimatedBuilder(animation:_c,
-    builder:(_,__)=>CustomPaint(painter:_LiveThemePainter(widget.f,_c.value),size:Size.infinite));
+    builder:(_,__)=>CustomPaint(painter:_LiveThemePainter(widget.f,_c.value,allowCentre:widget.allowCentre),size:Size.infinite));
 }
 class _LiveThemePainter extends CustomPainter{
-  final Festival f; final double t; _LiveThemePainter(this.f,this.t);
+  final Festival f; final double t; final bool allowCentre;
+  _LiveThemePainter(this.f,this.t,{this.allowCentre=false});
   @override void paint(Canvas c,Size s){
-    // Soft full-screen wash in the festival colours.
-    c.drawRect(Offset.zero&s,Paint()..shader=LinearGradient(
-      begin:Alignment.topCenter,end:Alignment.bottomCenter,
-      colors:[f.primary.withValues(alpha:0.10),f.secondary.withValues(alpha:0.05),f.primary.withValues(alpha:0.08)],
-    ).createShader(Offset.zero&s));
-    // Garland frame: hanging dots along top, diya-like dots along bottom.
     final cols=f.isFlag?const[Color(0xFFFF9933),Colors.white,Color(0xFF138808)]
         :[f.primary,f.secondary,Colors.amber];
-    for(var i=0;i<18;i++){
-      final x=(i+0.5)*s.width/18;
-      final sway=math.sin(t*math.pi*2+i)*2;
-      c.drawCircle(Offset(x,10+sway+(i%2)*5),4.5,Paint()..color=cols[i%3].withValues(alpha:0.75));
-      c.drawCircle(Offset(x,s.height-10-sway-(i%2)*5),4,Paint()..color=cols[(i+1)%3].withValues(alpha:0.6));
+    // Side-wall colour wash only: narrow gradient strips hugging the
+    // left and right edges. Nothing is painted across the centre.
+    const wall=30.0;
+    c.drawRect(const Rect.fromLTWH(0,0,wall,double.infinity),Paint()..shader=LinearGradient(
+      colors:[f.primary.withValues(alpha:0.16),f.primary.withValues(alpha:0.0)],
+    ).createShader(Rect.fromLTWH(0,0,wall,s.height)));
+    c.drawRect(Rect.fromLTWH(s.width-wall,0,wall,s.height),Paint()..shader=LinearGradient(
+      colors:[f.secondary.withValues(alpha:0.0),f.secondary.withValues(alpha:0.16)],
+    ).createShader(Rect.fromLTWH(s.width-wall,0,wall,s.height)));
+    // Garland dots running down both side walls.
+    final dots=(s.height/46).ceil();
+    for(var i=0;i<dots;i++){
+      final y=(i+0.5)*s.height/dots;
+      final sway=math.sin(t*math.pi*2+i)*1.6;
+      c.drawCircle(Offset(9+sway,y),3.6,Paint()..color=cols[i%3].withValues(alpha:0.7));
+      c.drawCircle(Offset(s.width-9-sway,y+14),3.6,Paint()..color=cols[(i+1)%3].withValues(alpha:0.7));
     }
-    // Animated motifs (18, light on battery).
+    // Animated motifs travel along the side walls only (alternating
+    // left/right, x kept within ~20px of an edge).
     final rnd=math.Random(f.kind.index*31+7);
-    for(var i=0;i<18;i++){
-      final baseX=rnd.nextDouble()*s.width;
-      final speed=0.35+rnd.nextDouble()*0.55;
+    for(var i=0;i<14;i++){
+      final left=i.isEven;
+      final speed=0.30+rnd.nextDouble()*0.45;
       final prog=(rnd.nextDouble()+t*speed)%1.0;
       final rising=_rising(f.kind);
-      final y=rising? s.height+40-prog*(s.height+90) : -30+prog*(s.height+70);
-      final x=baseX+math.sin((t*3+i)*math.pi)*12;
-      _motif(c,f,x,y,7+rnd.nextDouble()*7,cols[i%3],t,i);
+      final y=rising? s.height+30-prog*(s.height+70) : -24+prog*(s.height+56);
+      final inset=15+rnd.nextDouble()*7+math.sin((t*3+i)*math.pi)*2.5;
+      final x=left? inset : s.width-inset;
+      _motif(c,f,x,y,5.5+rnd.nextDouble()*4.5,cols[i%3],t,i);
+    }
+    // Reader page only: at most two tiny, faint motifs near centre.
+    if(allowCentre){
+      for(var i=0;i<2;i++){
+        final prog=(0.22+i*0.48+t*0.05)%1.0;
+        final y=_rising(f.kind)? s.height*(1-prog) : s.height*prog;
+        final x=s.width*(i==0?0.40:0.60)+math.sin((t*2+i)*math.pi)*8;
+        _motif(c,f,x,y,3.2,cols[i%3].withValues(alpha:0.5),t,40+i);
+      }
     }
   }
   bool _rising(FestivalKind k)=>const{FestivalKind.newYear,FestivalKind.children,
     FestivalKind.diwali,FestivalKind.dhanteras,FestivalKind.lohri,FestivalKind.holi,
     FestivalKind.valentine,FestivalKind.hug,FestivalKind.kiss,FestivalKind.mother,
     FestivalKind.friendship,FestivalKind.makar}.contains(k);
-  @override bool shouldRepaint(covariant _LiveThemePainter old)=>old.t!=t||old.f!=f;
+  @override bool shouldRepaint(covariant _LiveThemePainter old)=>old.t!=t||old.f!=f||old.allowCentre!=allowCentre;
 }
 
 void _motif(Canvas c,Festival f,double x,double y,double r,Color col,double t,int i){
@@ -353,6 +398,11 @@ void showFestivalDetails(BuildContext context,Festival f){
       Text(f.whyHi,style:const TextStyle(fontSize:16,height:1.45,fontFamilyFallback:kFontFallback)),
       const SizedBox(height:10),
       Text(f.whyEn,style:const TextStyle(fontSize:15,height:1.45,color:kMuted)),
+      const SizedBox(height:14),
+      Container(width:double.infinity,padding:const EdgeInsets.all(12),
+        decoration:BoxDecoration(color:f.primary.withValues(alpha:0.10),borderRadius:BorderRadius.circular(14)),
+        child:const Row(children:[Icon(Icons.settings_outlined,size:20,color:kMuted),SizedBox(width:8),
+          Expanded(child:Text('You can turn this off in Settings.',style:TextStyle(fontSize:15,fontWeight:FontWeight.w700,color:kInk)))])),
       if(f.kind==FestivalKind.holi||f.kind==FestivalKind.diwali||f.kind==FestivalKind.makar)
         const Padding(padding:EdgeInsets.only(top:12),child:Text('Date Hindi panchang (tithi/surya) ke hisaab se har saal badalti hai; kuch jagah ek din ka farq ho sakta hai.',style:TextStyle(color:kMuted,fontFamilyFallback:kFontFallback))),
     ])));
@@ -390,8 +440,10 @@ class _ParticlePainter extends CustomPainter{
   final Festival f; final double t; _ParticlePainter(this.f,this.t);
   @override void paint(Canvas c,Size s){
     final rnd=math.Random(7);
-    for(var i=0;i<20;i++){
-      final x=rnd.nextDouble()*s.width;
+    for(var i=0;i<16;i++){
+      // Side walls of the popup only, never across its centre text.
+      final inset=12+rnd.nextDouble()*16;
+      final x=i.isEven? inset : s.width-inset;
       final y=((rnd.nextDouble()+t*(0.25+rnd.nextDouble()*0.5))%1)*s.height;
       final col=[f.primary,f.secondary,Colors.amber,Colors.green,Colors.pink][i%5].withValues(alpha:0.30);
       final p=Paint()..color=col;
@@ -424,7 +476,8 @@ void _drawBalloon(Canvas c,double x,double y,double r,Color col){
   c.drawPath(string,Paint()..color=col.withValues(alpha:0.7)..style=PaintingStyle.stroke..strokeWidth=1.2);
 }
 
-/// Settings section: festival theme on/off (theme is automatic by date).
+/// Settings section: festival theme on/off (automatic by date) plus a
+/// one-time preview picker (session only, not saved).
 class FestivalSettingsCard extends StatelessWidget{
   const FestivalSettingsCard({super.key});
   @override Widget build(BuildContext context){
@@ -432,8 +485,49 @@ class FestivalSettingsCard extends StatelessWidget{
       ValueListenableBuilder<bool>(valueListenable:AppSettings.festivalOn,builder:(_,on,__)=>SwitchListTile(
         secondary:const Icon(Icons.celebration,color:kPrimary),
         title:const Text('Festival theme',style:TextStyle(fontWeight:FontWeight.w700,color:kInk)),
-        subtitle:Text(on?'Festival wale din full live theme, popup aur ? details':'Band hai'),
+        subtitle:Text(on?'Festival wale din side-wall theme, popup aur ? details':'Band hai'),
         value:on,onChanged:AppSettings.setFestival)),
+      ValueListenableBuilder<FestivalKind?>(valueListenable:festivalPreview,builder:(_,preview,__){
+        final f=preview==null?null:_f[preview];
+        return ListTile(
+          leading:Icon(f?.icon??Icons.visibility_outlined,color:f?.primary??kPrimary),
+          title:const Text('Preview festival theme',style:TextStyle(fontWeight:FontWeight.w700,color:kInk)),
+          subtitle:Text(f==null
+            ?'Ek baar koi bhi festival theme abhi dekh lo'
+            :'Preview chal raha hai: ${f.name} · ${f.hindi}'),
+          trailing:f==null
+            ?const Icon(Icons.chevron_right)
+            :IconButton(tooltip:'Stop preview',icon:const Icon(Icons.close),
+                onPressed:()=>festivalPreview.value=null),
+          onTap:()=>_pickPreview(context),
+        );
+      }),
     ])));
+  }
+
+  void _pickPreview(BuildContext context){
+    showModalBottomSheet<void>(context:context,showDragHandle:true,
+      isScrollControlled:true,builder:(ctx)=>SafeArea(child:SizedBox(
+        height:MediaQuery.of(ctx).size.height*0.72,
+        child:Column(children:[
+          const Padding(padding:EdgeInsets.fromLTRB(22,2,22,10),
+            child:Align(alignment:Alignment.centerLeft,child:Text('Preview festival theme',
+              style:TextStyle(fontSize:20,fontWeight:FontWeight.w900,color:kInk)))),
+          Expanded(child:ListView(children:[
+            for(final f in allFestivals)
+              ListTile(
+                leading:CircleAvatar(backgroundColor:f.primary.withValues(alpha:0.14),
+                  child:Icon(f.icon,color:f.primary,size:20)),
+                title:Text(f.name,style:const TextStyle(fontWeight:FontWeight.w700,color:kInk)),
+                subtitle:Text(f.hindi,style:const TextStyle(fontFamilyFallback:kFontFallback)),
+                trailing:festivalPreview.value==f.kind?const Icon(Icons.check,color:kPrimary):null,
+                onTap:(){
+                  festivalPreview.value=f.kind;
+                  Navigator.pop(ctx);
+                  showFestivalPopup(context,f);
+                },
+              ),
+          ])),
+        ]))));
   }
 }

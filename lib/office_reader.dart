@@ -25,6 +25,7 @@ import 'office_editor.dart';
 import 'resume.dart';
 import 'smart_tts.dart';
 import 'feedback.dart';
+import 'festival.dart' show FestivalReaderDecoration;
 import 'text_clean.dart';
 import 'theme.dart';
 import 'utils.dart';
@@ -1385,7 +1386,8 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
     return Scaffold(
       backgroundColor: _bg,
       appBar: immersive ? null : topBar,
-      body: immersive
+      body: Stack(children: [
+        Positioned.fill(child: immersive
           ? Stack(children: [
               Positioned.fill(
                 child: GestureDetector(
@@ -1421,7 +1423,9 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
           Expanded(child: pageView),
           bottomBar,
         ],
-      ),
+      )),
+        const Positioned.fill(child: FestivalReaderDecoration()),
+      ]),
     );
   }
 }
