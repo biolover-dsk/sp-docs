@@ -167,7 +167,7 @@ class _FestivalStrip extends StatelessWidget{
 void showFestivalPopup(BuildContext context,Festival f){
   showDialog<void>(context:context,builder:(ctx)=>Dialog(shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(28)),
     child:ClipRRect(borderRadius:BorderRadius.circular(28),child:Stack(children:[
-      Positioned.fill(child:_Particles(f)),
+      Positioned.fill(child:IgnorePointer(child:_Particles(f))),
       Padding(padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,children:[
         if(f.isFlag) const _IndianFlag(height:110) else Icon(f.icon,size:72,color:f.primary),
         const SizedBox(height:14),
@@ -220,7 +220,8 @@ class _FlagPainter extends CustomPainter{
 
 class _Particles extends StatefulWidget{final Festival f;const _Particles(this.f);@override State<_Particles> createState()=>_ParticlesState();}
 class _ParticlesState extends State<_Particles> with SingleTickerProviderStateMixin{
-  late final AnimationController _c=AnimationController(vsync:this,duration:const Duration(seconds:3))..repeat();
+  late final AnimationController _c=AnimationController(vsync:this,duration:const Duration(seconds:3));
+  @override void initState(){super.initState(); if(AppSettings.animationOn.value) _c.repeat();}
   @override void dispose(){_c.dispose();super.dispose();}
   @override Widget build(BuildContext context)=>AnimatedBuilder(animation:_c,builder:(_,__)=>CustomPaint(painter:_ParticlePainter(widget.f,_c.value)));
 }
@@ -228,10 +229,10 @@ class _ParticlePainter extends CustomPainter{
   final Festival f; final double t; _ParticlePainter(this.f,this.t);
   @override void paint(Canvas c,Size s){
     final rnd=math.Random(7);
-    for(var i=0;i<42;i++){
+    for(var i=0;i<20;i++){
       final x=rnd.nextDouble()*s.width;
       final y=((rnd.nextDouble()+t*(0.25+rnd.nextDouble()*0.5))%1)*s.height;
-      final col=[f.primary,f.secondary,Colors.amber,Colors.green,Colors.pink][i%5].withValues(alpha:0.55);
+      final col=[f.primary,f.secondary,Colors.amber,Colors.green,Colors.pink][i%5].withValues(alpha:0.30);
       final p=Paint()..color=col;
       if(f.kind==FestivalKind.makar){ // kite diamond
         final path=Path()..moveTo(x,y-9)..lineTo(x+7,y)..lineTo(x,y+11)..lineTo(x-7,y)..close();c.drawPath(path,p);
