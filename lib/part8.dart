@@ -1246,20 +1246,12 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
 
   Future<void> _setLock(bool on) async {
     if (on) {
-      if (!_customPinSet) {
-        // Lock ON karne se pehle PIN banana padega.
-        setState(() { _setupForLockOn = true; _mode = 'setup'; });
-        return;
-      }
-      try {
-        final p = await SharedPreferences.getInstance();
-        await p.setBool('private_lock_on', true);
-      } catch (_) {}
-      if (mounted) {
-        setState(() => _lockOn = true);
-        showActionFeedback(context, FeedbackKind.lock,
-            message: 'Private folder lock ON — PIN lagega', big: false);
-      }
+      // PIN sirf lock ON karne se banta hai (alag Change/New PIN
+      // option nahi hai): ON dabate hi PIN setup — new PIN ->
+      // confirm PIN -> hint -> Done, tabhi lock ON hoga.
+      // PIN badalna ho to pehle lock OFF karo, phir ON karke
+      // naya PIN banao.
+      setState(() { _setupForLockOn = true; _mode = 'setup'; });
       return;
     }
     // Lock band karne ke liye PIN dalna padega (apna ya developer).
@@ -1542,35 +1534,9 @@ class _PrivateFolderToolState extends State<PrivateFolderTool> {
                     style: TextStyle(
                         fontWeight: FontWeight.w700, color: kInk)),
                 subtitle: const Text(
-                    'Sirf PIN lagega kholne me — fingerprint nahi'),
+                    'ON karte hi PIN banega — sirf PIN lagega kholne me'),
                 value: _lockOn,
                 onChanged: _setLock,
-              ),
-            ),
-            Card(
-              child: ListTile(
-                leading: const Icon(Icons.pin, color: kPrimary),
-                title: Text(_customPinSet ? 'Change PIN' : 'Set PIN',
-                    style: const TextStyle(
-                        fontWeight: FontWeight.w700, color: kInk)),
-                subtitle: Text(_customPinSet
-                    ? 'Naya PIN, confirm PIN aur hint badlo'
-                    : 'Apna 4-digit PIN banao, usi se folder khulega'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => setState(() => _mode = 'setup'),
-              ),
-            ),
-            Card(
-              child: ListTile(
-                leading: const Icon(Icons.restart_alt,
-                    color: Color(0xFFE63946)),
-                title: const Text('Reset PIN',
-                    style: TextStyle(
-                        fontWeight: FontWeight.w700, color: kInk)),
-                subtitle: const Text(
-                    'Purana PIN hata kar naya PIN banao (files rahengi)'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => setState(() => _mode = 'setup'),
               ),
             ),
             Card(
