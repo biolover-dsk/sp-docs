@@ -159,11 +159,9 @@ class Home extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 28),
           child: Center(
-            child: ValueListenableBuilder<String>(
-              valueListenable: AppSettings.watermarkText,
-              builder: (_, wm, __) => Text(wm,
-                  style: const TextStyle(color: kMuted, letterSpacing: 3, fontWeight: FontWeight.bold)),
-            ),
+            // Tools footer fixed hai — watermark setting se nahi badlega.
+            child: Text('SHUBHAM KUMAWAT',
+                style: const TextStyle(color: kMuted, letterSpacing: 3, fontWeight: FontWeight.bold)),
           ),
         ),
       ],

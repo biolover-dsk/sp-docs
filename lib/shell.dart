@@ -535,15 +535,13 @@ class _MainShellState extends State<MainShell> {
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 24),
                 child: Center(
-                  child: ValueListenableBuilder<String>(
-                    valueListenable: AppSettings.watermarkText,
-                    builder: (_, wm, __) => Text(
-                      'SP Docs Pro · $wm',
-                      style: const TextStyle(
-                        color: kMuted,
-                        letterSpacing: 2,
-                        fontWeight: FontWeight.bold,
-                      ),
+                  // Drawer footer fixed hai — watermark setting se nahi badlega.
+                  child: Text(
+                    'SP Docs Pro · SHUBHAM KUMAWAT',
+                    style: const TextStyle(
+                      color: kMuted,
+                      letterSpacing: 2,
+                      fontWeight: FontWeight.bold,
                     ),
                   ),
                 ),
