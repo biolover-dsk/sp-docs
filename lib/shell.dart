@@ -221,7 +221,7 @@ class _MainShellState extends State<MainShell> {
             initialName: info.name,
             initialPage: info.page,
             originalPath: info.uri,
-            fallbackFilePath: info.path,
+            fallbackFilePath: info.file?.path,
           ),
         ),
       );

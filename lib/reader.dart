@@ -1250,7 +1250,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     try {
       final persisted = await Native.persist(uri);
       if (persisted) {
-        await Library.rememberExternal(name, uri, fileSize, null,
+        await Library.rememberExternal(name, uri, fileSize,
             cachePath: _filePath);
         return;
       }
@@ -1267,7 +1267,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           setState(() => _filePath = path);
         }
       }
-      await Library.rememberExternal(name, uri, fileSize, null,
+      await Library.rememberExternal(name, uri, fileSize,
           cachePath: path);
       await ResumeStore.rememberMetadata(
         name,
@@ -1464,7 +1464,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           _finishLoad(
             name: _name,
             pages: pages,
-            fileSize: doc.fileSize > 0 ? doc.fileSize : _fileSize,
+            fileSize: _fileSize > 0 ? _fileSize : input.size,
             pdfrxDoc: doc,
             password: prompt.acceptedPassword,
           );

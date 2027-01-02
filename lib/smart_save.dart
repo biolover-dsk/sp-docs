@@ -602,7 +602,8 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
         if (await src.length() <= 0) throw 'Nothing to save (0 bytes)';
         final f = File('${dir.path}/$base.pdf');
         await src.copy(f.path);
-        if (mounted) setState(() => _actualSize = await f.length());
+        final copiedSize = await f.length();
+        if (mounted) setState(() => _actualSize = copiedSize);
         return [f];
       }
       final source = await _sourceBytes();
@@ -751,7 +752,7 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
     for (final f in files) {
       final name = f.path.split('/').last;
       try {
-        await saveImageFileToGallery(f, name: name, folder: folder);
+        await saveImageFileToGallery(f, name, folder);
       } on MissingPluginException {
         await _galleryFallbackFile(f, name, folder);
       } on PlatformException {
@@ -886,7 +887,7 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
     var done = 0;
     for (final f in files) {
       final name = f.path.split('/').last;
-      final saved = await saveFileViaPicker(f, name: name);
+      final saved = await saveFileViaPicker(f);
       if (saved == null) return done == 0 ? null : 'Saved $done files';
       done++;
       _setProgress(done / files.length, 'Saved $done of ${files.length}');
@@ -1443,7 +1444,7 @@ Future<bool> showGenericSaveSheet(BuildContext context, File file) async {
       if (name.toLowerCase().endsWith('.jpg') ||
           name.toLowerCase().endsWith('.jpeg') ||
           name.toLowerCase().endsWith('.png')) {
-        await saveImageFileToGallery(file, name: name, folder: 'SP Docs Pro');
+        await saveImageFileToGallery(file, name, 'SP Docs Pro');
       } else {
         await saveFileToDownloads(file);
       }

@@ -96,7 +96,7 @@ class Library {
   /// if the URI grant is lost / file moved. Cache path lives in `path`.
   static Future<void> rememberExternal(
       String name, String uri, int size,
-      [Uint8List? bytes, String? cachePath]) async {
+      {Uint8List? bytes, String? cachePath}) async {
     if (!uri.startsWith('content://')) return;
     final list = await load();
     final old = list.where((e) => e.uri == uri).firstOrNull;
