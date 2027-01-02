@@ -23,7 +23,7 @@ import 'smart_save.dart'
         formatFileSize;
 import 'text_clean.dart';
 import 'theme.dart';
-import 'utils.dart' show copyPages, safeName, watermarkText;
+import 'utils.dart' show copyPagesRotatedChunked, safeName, watermarkText;
 
 // ---------------------------------------------------------------------------
 // Shared helpers
@@ -367,19 +367,30 @@ abstract class _ProPdfState<T extends StatefulWidget> extends State<T> {
   Future<bool> saveWith(void Function(PdfDocument out) apply,
       {required String suffix}) async {
     if (bytes == null || busy) return false;
+    final source = bytes!;
     setState(() => busy = true);
     try {
-      final src = PdfDocument(inputBytes: bytes!);
-      final out = PdfDocument();
-      copyPages(src, out, List.generate(src.pages.count, (i) => i));
-      src.dispose();
-      apply(out);
-      final result = Uint8List.fromList(await out.save());
-      out.dispose();
-      if (!mounted) return false;
+      // Sheet first; page copy runs behind it in chunks.
       return await showSmartSaveSheet(
         context,
-        pdfBytes: result,
+        prepareBytes: () async {
+          final src = PdfDocument(inputBytes: source);
+          final out = PdfDocument();
+          try {
+            await copyPagesRotatedChunked(
+              src,
+              out,
+              List.generate(src.pages.count, (i) => i),
+              const {},
+            );
+            apply(out);
+            return Uint8List.fromList(await out.save());
+          } finally {
+            src.dispose();
+            out.dispose();
+          }
+        },
+        sourceSize: source.length,
         defaultName: '${_baseOf(name, fallbackBase)}-$suffix',
         originalPath: originalPath,
         initialWatermark: initialWatermark,

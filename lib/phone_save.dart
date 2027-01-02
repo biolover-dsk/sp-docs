@@ -64,7 +64,57 @@ Future<String> saveBytesToDownloads(String name, Uint8List bytes) async {
 
 Future<String> saveFileToDownloads(File file) async {
   final name = file.path.split('/').last;
-  return saveBytesToDownloads(name, await file.readAsBytes());
+  try {
+    final uri = await _channel.invokeMethod<String>('saveFileFromPath', {
+      'path': file.path,
+      'name': name,
+      'mime': mimeForName(name),
+    });
+    if (uri == null || uri.isEmpty) {
+      throw 'Downloads save returned empty location';
+    }
+    return uri;
+  } on MissingPluginException {
+    return saveBytesToDownloads(name, await file.readAsBytes());
+  }
+}
+
+Future<String> saveImageFileToGallery(
+    File file, String name, String folder) async {
+  final uri = await _channel.invokeMethod<String>('saveImageFromPath', {
+    'path': file.path,
+    'name': name,
+    'folder': folder,
+  });
+  if (uri == null || uri.isEmpty) throw 'Gallery save returned empty';
+  return uri;
+}
+
+Future<String?> saveFileViaPicker(File file) async {
+  final name = file.path.split('/').last;
+  if (await file.length() == 0) throw 'Nothing to save (0 bytes)';
+  try {
+    return await _channel.invokeMethod<String>('createDocumentFromPath', {
+      'path': file.path,
+      'name': name,
+      'mime': mimeForName(name),
+    });
+  } on MissingPluginException {
+    return saveFileToDownloads(file);
+  }
+}
+
+Future<void> writeFileToPickedLocation(String pickedPath, File file) async {
+  if (await file.length() == 0) throw 'Nothing to save (0 bytes)';
+  if (pickedPath.startsWith('content://')) {
+    final ok = await _channel.invokeMethod<bool>('writeFileToUri', {
+      'uri': pickedPath,
+      'path': file.path,
+    });
+    if (ok != true) throw 'Could not write to the picked location';
+  } else {
+    await file.copy(pickedPath);
+  }
 }
 
 /// Writes [bytes] to a location picked with the SAF save picker.
@@ -130,6 +180,7 @@ class PickedDocument {
   bool get isLarge => isLargeDocumentSize(size);
   bool get hasBytes => bytes != null && bytes!.isNotEmpty;
   bool get hasPath => path != null && path!.isNotEmpty;
+  bool get hasUri => uri.isNotEmpty;
 
   factory PickedDocument.fromMap(Map<dynamic, dynamic> data) {
     final rawBytes = data['bytes'];
@@ -141,12 +192,13 @@ class PickedDocument {
     final size = rawSize is num
         ? rawSize.toInt()
         : bytes?.length ?? 0;
-    if (bytes == null && (path == null || path.isEmpty)) {
+    final uri = (data['uri'] as String?) ?? '';
+    if (bytes == null && (path == null || path.isEmpty) && uri.isEmpty) {
       throw 'Picked file could not be read';
     }
     return PickedDocument(
       name: (data['name'] as String?) ?? 'document.pdf',
-      uri: (data['uri'] as String?) ?? '',
+      uri: uri,
       bytes: bytes,
       path: path,
       size: size,

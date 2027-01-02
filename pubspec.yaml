@@ -1,7 +1,7 @@
 name: pdf_tools
 description: "SP Docs Pro by SHUBHAM KUMAWAT - Convert, Edit, Manage PDFs"
 publish_to: 'none'
-version: 2.0.3+45
+version: 2.0.4+46
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
@@ -26,6 +26,7 @@ dependencies:
   url_launcher: ^6.3.1
   pdfrx: 2.4.8
   xml: ^6.5.0
+  ffi: ^2.2.0
 
 dev_dependencies:
   flutter_test:

@@ -150,6 +150,41 @@ Future<Uint8List> compressPdfBytes(
   );
 }
 
+(int, double, double) _probePdfJob(Uint8List bytes) {
+  try {
+    final doc = PdfDocument(inputBytes: bytes);
+    final pages = doc.pages.count;
+    final size = pages > 0 ? doc.pages[0].size : Size.zero;
+    doc.dispose();
+    return (pages, size.width, size.height);
+  } catch (_) {
+    return (0, 0, 0);
+  }
+}
+
+(int, double, double) _probePdfPathJob(String path) {
+  try {
+    final bytes = File(path).readAsBytesSync();
+    return _probePdfJob(bytes);
+  } catch (_) {
+    return (0, 0, 0);
+  }
+}
+
+Uint8List _longImageJob((List<Uint8List>, int, int) args) {
+  final canvas = img.Image(width: args.$2, height: args.$3);
+  img.fill(canvas, color: img.ColorRgb8(255, 255, 255));
+  var y = 0;
+  for (final jpg in args.$1) {
+    final page = img.decodeJpg(jpg);
+    if (page == null) continue;
+    img.compositeImage(canvas, page,
+        dstX: (args.$2 - page.width) ~/ 2, dstY: y);
+    y += page.height;
+  }
+  return Uint8List.fromList(img.encodeJpg(canvas, quality: 100));
+}
+
 Future<PdfDocument> _rasterRebuild(
   Uint8List pdfBytes, {
   required double dpi,
@@ -207,7 +242,14 @@ Future<PdfDocument> _rasterRebuild(
 /// [originalPath] enables the "Original file / Copy" choice.
 Future<bool> showSmartSaveSheet(
   BuildContext context, {
-  required Uint8List pdfBytes,
+  Uint8List? pdfBytes,
+  Future<Uint8List> Function()? prepareBytes,
+  String? sourcePath,
+  int? knownPages,
+  Size? knownFirstPageSize,
+  int? sourceSize,
+  String? unavailableMessage,
+  void Function()? onOriginalSaved,
   required String defaultName,
   String? originalPath,
   bool initialWatermark = true,
@@ -219,6 +261,13 @@ Future<bool> showSmartSaveSheet(
     backgroundColor: Colors.transparent,
     builder: (_) => _SmartSaveSheet(
       pdfBytes: pdfBytes,
+      prepareBytes: prepareBytes,
+      sourcePath: sourcePath,
+      knownPages: knownPages,
+      knownFirstPageSize: knownFirstPageSize,
+      sourceSize: sourceSize,
+      unavailableMessage: unavailableMessage,
+      onOriginalSaved: onOriginalSaved,
       defaultName: defaultName,
       originalPath: originalPath,
       initialWatermark: initialWatermark,
@@ -235,12 +284,26 @@ const _galleryChannel = MethodChannel('pdf_tools_shubh/gallery');
 const _shareChannel = MethodChannel('pdftools/share');
 
 class _SmartSaveSheet extends StatefulWidget {
-  final Uint8List pdfBytes;
+  final Uint8List? pdfBytes;
+  final Future<Uint8List> Function()? prepareBytes;
+  final String? sourcePath;
+  final int? knownPages;
+  final Size? knownFirstPageSize;
+  final int? sourceSize;
+  final String? unavailableMessage;
+  final void Function()? onOriginalSaved;
   final String defaultName;
   final String? originalPath;
   final bool initialWatermark;
   const _SmartSaveSheet({
     required this.pdfBytes,
+    required this.prepareBytes,
+    required this.sourcePath,
+    required this.knownPages,
+    required this.knownFirstPageSize,
+    required this.sourceSize,
+    required this.unavailableMessage,
+    required this.onOriginalSaved,
     required this.defaultName,
     required this.originalPath,
     required this.initialWatermark,
@@ -268,6 +331,13 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
   String _status = '';
   int _pages = 0;
   Size? _firstPageSize;
+  Future<Uint8List?>? _prepareFuture;
+  Uint8List? _preparedBytes;
+  Object? _prepareError;
+  bool _preparing = false;
+  int? _actualSize;
+  final Set<String> _touched = {};
+  final Map<String, Future<List<File>>> _materializeCache = {};
 
   String get _baseName {
     var n = _name.text.trim();
@@ -295,6 +365,13 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
   double get _imageDpi =>
       _compressOn ? _compressDpi(_strength.clamp(31, 90)).clamp(90, 200) : 200;
 
+  int get _knownSize =>
+      _preparedBytes?.length ??
+      widget.pdfBytes?.length ??
+      widget.sourceSize ??
+      _actualSize ??
+      0;
+
   int get _estimatedBytes {
     if (_format == _Format.image) {
       final size = _targetSize(_pageSize) ?? _firstPageSize ?? PdfPageSize.a4;
@@ -303,9 +380,9 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
       return (px * 0.22 * math.max(1, _pages)).round();
     }
     if (_compressOn) {
-      return estimateCompressedSize(widget.pdfBytes.length, _strength);
+      return estimateCompressedSize(_knownSize, _strength);
     }
-    return widget.pdfBytes.length;
+    return _knownSize;
   }
 
   @override
@@ -315,15 +392,101 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
         text: widget.defaultName
             .replaceAll(RegExp(r'\.pdf$', caseSensitive: false), ''));
     _watermark = widget.initialWatermark && AppSettings.watermarkOn.value;
-    try {
-      final doc = PdfDocument(inputBytes: widget.pdfBytes);
-      _pages = doc.pages.count;
-      if (_pages > 0) _firstPageSize = doc.pages[0].size;
-      doc.dispose();
-    } catch (_) {
-      _pages = 0; // e.g. encrypted source; saving will surface the error
+    _pages = widget.knownPages ?? 0;
+    _firstPageSize = widget.knownFirstPageSize;
+    _preparedBytes = widget.pdfBytes;
+    // First frame first: prefs, metadata probe and edited-PDF
+    // preparation all start after the sheet is visible.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _loadPrefs();
+      _loadMetadata();
+      if (widget.prepareBytes != null) {
+        _ensurePrepared().ignore();
+      }
+    });
+  }
+
+  Future<Uint8List?> _ensurePrepared() {
+    final existing = _prepareFuture;
+    if (existing != null) return existing;
+    final future = () async {
+      if (_preparedBytes != null) return _preparedBytes;
+      if (widget.prepareBytes == null) return null;
+      if (mounted) {
+        setState(() {
+          _preparing = true;
+          _status = 'Preparing PDF…';
+        });
+      }
+      try {
+        final bytes = await widget.prepareBytes!();
+        _preparedBytes = bytes;
+        _prepareError = null;
+        if (mounted) {
+          setState(() {
+            _preparing = false;
+            _actualSize = bytes.length;
+            _status = '';
+          });
+          _loadMetadata();
+        }
+        return bytes;
+      } catch (e) {
+        _prepareError = e;
+        if (mounted) {
+          setState(() {
+            _preparing = false;
+            _status = '';
+          });
+        }
+        rethrow;
+      }
+    }();
+    _prepareFuture = future;
+    return future;
+  }
+
+  Future<Uint8List> _sourceBytes() async {
+    final prepared = await _ensurePrepared();
+    if (prepared != null) return prepared;
+    final path = widget.sourcePath;
+    if (path == null) throw 'Nothing to save (0 bytes)';
+    final file = File(path);
+    final size = await file.length();
+    if (size <= 0) throw 'Nothing to save (0 bytes)';
+    if (size >= 64 * 1024 * 1024) {
+      throw 'This large PDF can be saved directly, but this option needs extra processing that is paused to prevent the app from closing. Turn off compress, watermark, password, page-size and image options, then save again.';
     }
-    _loadPrefs();
+    final bytes = await file.readAsBytes();
+    _preparedBytes = bytes;
+    if (mounted) setState(() => _actualSize = bytes.length);
+    return bytes;
+  }
+
+  Future<void> _loadMetadata() async {
+    try {
+      if (widget.sourcePath != null && _actualSize == null) {
+        final size = await File(widget.sourcePath!).length();
+        if (mounted) setState(() => _actualSize = size);
+      }
+      if (_pages > 0 && _firstPageSize != null) return;
+      (int, double, double)? probe;
+      final bytes = _preparedBytes ?? widget.pdfBytes;
+      if (bytes != null && bytes.isNotEmpty) {
+        probe = await compute(_probePdfJob, bytes);
+      } else if (widget.sourcePath != null &&
+          (_actualSize ?? widget.sourceSize ?? 0) < 64 * 1024 * 1024) {
+        probe = await compute(_probePdfPathJob, widget.sourcePath!);
+      }
+      if (!mounted || probe == null) return;
+      setState(() {
+        if (probe!.$1 > 0) _pages = probe.$1;
+        if (probe.$2 > 0 && probe.$3 > 0) {
+          _firstPageSize = Size(probe.$2, probe.$3);
+        }
+      });
+    } catch (_) {}
   }
 
   Future<void> _loadPrefs() async {
@@ -331,15 +494,23 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
       final p = await SharedPreferences.getInstance();
       if (!mounted) return;
       setState(() {
-        _format = p.getString('smartSave.format') == 'image'
-            ? _Format.image
-            : _Format.pdf;
-        _compressOn = p.getBool('smartSave.compressOn') ?? false;
-        _strength = (p.getDouble('smartSave.strength') ?? 50).clamp(10, 90);
-        _longImage = p.getBool('smartSave.longImage') ?? false;
-        final ps = p.getString('smartSave.pageSize');
-        _pageSize = SmartPageSize.values.firstWhere((e) => e.name == ps,
-            orElse: () => SmartPageSize.auto);
+        if (!_touched.contains('format')) {
+          _format = p.getString('smartSave.format') == 'image'
+              ? _Format.image
+              : _Format.pdf;
+        }
+        if (!_touched.contains('compress')) {
+          _compressOn = p.getBool('smartSave.compressOn') ?? false;
+          _strength = (p.getDouble('smartSave.strength') ?? 50).clamp(10, 90);
+        }
+        if (!_touched.contains('longImage')) {
+          _longImage = p.getBool('smartSave.longImage') ?? false;
+        }
+        if (!_touched.contains('pageSize')) {
+          final ps = p.getString('smartSave.pageSize');
+          _pageSize = SmartPageSize.values.firstWhere((e) => e.name == ps,
+              orElse: () => SmartPageSize.auto);
+        }
       });
     } catch (_) {}
   }
@@ -398,7 +569,23 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
 
   /// Builds the output file(s) in a temp folder, streaming page by page.
   /// Returns the files; caller copies/shares them.
-  Future<List<File>> _materialize({bool forceImage = false}) async {
+  Future<List<File>> _materialize({bool forceImage = false}) {
+    final key = [
+      forceImage,
+      _format.name,
+      _pageSize.name,
+      _watermark,
+      _passwordOn ? _password.text : '',
+      _compressOn,
+      _strength,
+      _longImage,
+      _effectiveBase,
+    ].join('|');
+    return _materializeCache.putIfAbsent(
+        key, () => _materializeOnce(forceImage: forceImage));
+  }
+
+  Future<List<File>> _materializeOnce({bool forceImage = false}) async {
     final tmp = await getTemporaryDirectory();
     final dir = Directory(
         '${tmp.path}/smart_save_${DateTime.now().millisecondsSinceEpoch}');
@@ -406,8 +593,21 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
     final base = _effectiveBase;
     if (_format == _Format.pdf && !forceImage) {
       _setProgress(null, 'Preparing PDF…');
+      final noTransform = _pageSize == SmartPageSize.auto &&
+          !_watermark &&
+          !_passwordOn &&
+          !_compressOn;
+      if (noTransform && widget.sourcePath != null && widget.prepareBytes == null) {
+        final src = File(widget.sourcePath!);
+        if (await src.length() <= 0) throw 'Nothing to save (0 bytes)';
+        final f = File('${dir.path}/$base.pdf');
+        await src.copy(f.path);
+        if (mounted) setState(() => _actualSize = await f.length());
+        return [f];
+      }
+      final source = await _sourceBytes();
       final bytes = await buildSmartPdfBytes(
-        widget.pdfBytes,
+        source,
         pageSize: _pageSize,
         watermark: _watermark,
         password: _passwordOn ? _password.text : null,
@@ -422,7 +622,7 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
     // IMAGE (JPG, 100% quality). Password does not apply to images;
     // compression only lowers the render resolution.
     _setProgress(null, 'Preparing images…');
-    final pdf = await buildSmartPdfBytes(widget.pdfBytes,
+    final pdf = await buildSmartPdfBytes(await _sourceBytes(),
         pageSize: _pageSize, watermark: _watermark);
     final files = <File>[];
     final pad = math.max(3, '$_pages'.length);
@@ -432,9 +632,10 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
       await for (final raster in Printing.raster(pdf, dpi: _imageDpi)) {
         if (_cancelled) throw 'Cancelled';
         i++;
-        final decoded = img.decodePng(await raster.toPng());
-        if (decoded == null) continue;
-        final jpg = img.encodeJpg(decoded, quality: 100);
+        final encoded =
+            await compute(_pngToJpgJob, (await raster.toPng(), 100));
+        if (encoded == null) continue;
+        final jpg = encoded.$1;
         final f = File('${dir.path}/$base-${seq(i)}.jpg');
         await f.writeAsBytes(jpg, flush: true);
         files.add(f);
@@ -453,7 +654,7 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
   Future<List<File>> _materializeLong(
       Uint8List pdf, Directory dir, String base) async {
     const maxHeight = 14000;
-    final chunk = <img.Image>[];
+    final chunk = <Uint8List>[];
     var chunkHeight = 0;
     var chunkWidth = 0;
     var part = 0;
@@ -463,15 +664,8 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
     Future<void> flush() async {
       if (chunk.isEmpty) return;
       part++;
-      final canvas = img.Image(width: chunkWidth, height: chunkHeight);
-      img.fill(canvas, color: img.ColorRgb8(255, 255, 255));
-      var y = 0;
-      for (final p in chunk) {
-        img.compositeImage(canvas, p,
-            dstX: (chunkWidth - p.width) ~/ 2, dstY: y);
-        y += p.height;
-      }
-      final jpg = img.encodeJpg(canvas, quality: 100);
+      final jpg = await compute(
+          _longImageJob, (List<Uint8List>.of(chunk), chunkWidth, chunkHeight));
       final f = File(
           '${dir.path}/$base-long-${part.toString().padLeft(2, '0')}.jpg');
       await f.writeAsBytes(jpg, flush: true);
@@ -485,14 +679,15 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
     await for (final raster in Printing.raster(pdf, dpi: _imageDpi)) {
       if (_cancelled) throw 'Cancelled';
       pageNo++;
-      final decoded = img.decodePng(await raster.toPng());
-      if (decoded == null) continue;
-      if (chunk.isNotEmpty && chunkHeight + decoded.height > maxHeight) {
+      final encoded =
+          await compute(_pngToJpgJob, (await raster.toPng(), 100));
+      if (encoded == null) continue;
+      if (chunk.isNotEmpty && chunkHeight + encoded.$3 > maxHeight) {
         await flush();
       }
-      chunk.add(decoded);
-      chunkHeight += decoded.height;
-      chunkWidth = math.max(chunkWidth, decoded.width);
+      chunk.add(encoded.$1);
+      chunkHeight += encoded.$3;
+      chunkWidth = math.max(chunkWidth, encoded.$2);
       _setProgress(_pages == 0 ? null : pageNo / _pages,
           'Joining page $pageNo of $_pages');
     }
@@ -551,32 +746,24 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
   }
 
   Future<void> _saveToGallery(List<File> files) async {
-    final folder = _longImage
-        ? 'Long Images'
-        : _effectiveBase;
+    final folder = _longImage ? 'Long Images' : _effectiveBase;
     var done = 0;
     for (final f in files) {
       final name = f.path.split('/').last;
-      final bytes = await f.readAsBytes();
       try {
-        final uri = await _galleryChannel.invokeMethod<String>('saveImage', {
-          'bytes': bytes,
-          'name': name,
-          'folder': folder,
-        });
-        if (uri == null || uri.isEmpty) throw 'Gallery save returned empty';
+        await saveImageFileToGallery(f, name: name, folder: folder);
       } on MissingPluginException {
-        await _galleryFallback(bytes, name, folder);
+        await _galleryFallbackFile(f, name, folder);
       } on PlatformException {
-        await _galleryFallback(bytes, name, folder);
+        await _galleryFallbackFile(f, name, folder);
       }
       done++;
       _setProgress(done / files.length, 'Saved $done of ${files.length} to Gallery');
     }
   }
 
-  Future<void> _galleryFallback(
-      Uint8List bytes, String name, String folder) async {
+  Future<void> _galleryFallbackFile(
+      File src, String name, String folder) async {
     final dirs =
         await getExternalStorageDirectories(type: StorageDirectory.pictures);
     final base = (dirs != null && dirs.isNotEmpty)
@@ -584,7 +771,7 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
         : (await getApplicationDocumentsDirectory()).path;
     final dir = Directory('$base/SP Docs Pro/$folder');
     await dir.create(recursive: true);
-    await File('${dir.path}/$name').writeAsBytes(bytes, flush: true);
+    await src.copy('${dir.path}/$name');
   }
 
   /// WhatsApp / Telegram DIRECT share: package-targeted SEND intent
@@ -653,6 +840,7 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
           try {
             await files.first.copy(widget.originalPath!);
             await _registerInLibrary([File(widget.originalPath!)]);
+            widget.onOriginalSaved?.call();
             return 'Original file updated';
           } catch (_) {
             // Original came from another app (content:// / read-only):
@@ -698,7 +886,7 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
     var done = 0;
     for (final f in files) {
       final name = f.path.split('/').last;
-      final saved = await saveBytesViaPicker(name, await f.readAsBytes());
+      final saved = await saveFileViaPicker(f, name: name);
       if (saved == null) return done == 0 ? null : 'Saved $done files';
       done++;
       _setProgress(done / files.length, 'Saved $done of ${files.length}');
@@ -708,15 +896,22 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
 
   Future<void> _run(_SaveAction action) async {
     if (_busy || !_validate()) return;
+    if (widget.unavailableMessage != null) {
+      await showError(context, widget.unavailableMessage!);
+      return;
+    }
     _celebrateSmart(context, FeedbackKind.select, big: false);
     setState(() {
       _busy = true;
       _cancelled = false;
       _progress = null;
-      _status = 'Working…';
+      _status = _preparing ? 'Preparing PDF…' : 'Working…';
     });
     try {
       await _savePrefs();
+      if (_preparing) _setProgress(null, 'Preparing PDF…');
+      await _ensurePrepared();
+      if (_cancelled) throw 'Cancelled';
       // Gallery from a PDF materialises its own JPGs in _dispatch.
       final files = (action == _SaveAction.gallery && _format == _Format.pdf)
           ? <File>[]
@@ -870,13 +1065,34 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
                     label: Text(_pages > 0 ? '$_pages pages' : 'Pages: —')),
                 Chip(
                     avatar: const Icon(Icons.storage, size: 16),
-                    label: Text(formatFileSize(widget.pdfBytes.length))),
+                    label: Text(_knownSize > 0
+                        ? formatFileSize(_knownSize)
+                        : 'Preparing…')),
                 Chip(
                   avatar: const Icon(Icons.auto_awesome, size: 16),
                   label: Text('Estimated: ${formatFileSize(_estimatedBytes)}'),
                   backgroundColor: const Color(0xFFE6FBF3),
                 ),
               ]),
+              if (widget.unavailableMessage != null) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFE9EC),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Text(widget.unavailableMessage!,
+                      style: const TextStyle(color: kInk, height: 1.4)),
+                ),
+              ],
+              if (_preparing && !_busy) ...[
+                const SizedBox(height: 12),
+                const LinearProgressIndicator(minHeight: 6),
+                const SizedBox(height: 6),
+                const Text('Preparing PDF in background…',
+                    style: TextStyle(color: kMuted)),
+              ],
               const SizedBox(height: 14),
               SegmentedButton<_Format>(
                 segments: const [
@@ -894,6 +1110,7 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
                     ? null
                     : (s) {
                         _celebrateSmart(context, FeedbackKind.convert, big: false);
+                        _touched.add('format');
                         setState(() => _format = s.first);
                       },
               ),
@@ -961,6 +1178,7 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
                                 : (v) {
                                     _celebrateSmart(context, FeedbackKind.image,
                                         big: false);
+                                    _touched.add('longImage');
                                     setState(() => _longImage = v);
                                   },
                           ),
@@ -988,6 +1206,7 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
                         : (v) {
                             _celebrateSmart(context, FeedbackKind.compress,
                                 big: false);
+                            _touched.add('compress');
                             setState(() => _compressOn = v);
                           },
                   ),
@@ -1003,7 +1222,10 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
                           label: '${_strength.round()}%',
                           onChanged: _busy
                               ? null
-                              : (v) => setState(() => _strength = v),
+                              : (v) {
+                                  _touched.add('compress');
+                                  setState(() => _strength = v);
+                                },
                         ),
                       ),
                       const Text('90%', style: TextStyle(color: kMuted)),
@@ -1020,7 +1242,10 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
                         ('Maximum', 90.0),
                       ])
                         _chip(label, _strength == value,
-                            () => setState(() => _strength = value)),
+                            () {
+                              _touched.add('compress');
+                              setState(() => _strength = value);
+                            }),
                     ]),
                     Text(
                       isPdf
@@ -1060,7 +1285,10 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
                       ('Legal', SmartPageSize.legal),
                     ])
                       _chip(label, _pageSize == value,
-                          () => setState(() => _pageSize = value)),
+                          () {
+                          _touched.add('pageSize');
+                          setState(() => _pageSize = value);
+                        }),
                   ]),
                 ]),
               ),
@@ -1158,9 +1386,6 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
 /// destinations as the PDF sheet. Watermark/page-size are PDF-only.
 Future<bool> showGenericSaveSheet(BuildContext context, File file) async {
   final name = file.path.split('/').last;
-  final bytes = await file.readAsBytes();
-  if (bytes.isEmpty) throw 'Nothing to save (0 bytes)';
-  if (!context.mounted) return false;
   final choice = await showModalBottomSheet<String>(
     context: context,
     isScrollControlled: true,
@@ -1173,8 +1398,12 @@ Future<bool> showGenericSaveSheet(BuildContext context, File file) async {
           const Text('Save & Share',
               style: TextStyle(fontSize: 19, fontWeight: FontWeight.w900)),
           const SizedBox(height: 4),
-          Text('$name · ${formatFileSize(bytes.length)}',
-              style: const TextStyle(color: Colors.black54)),
+          FutureBuilder<int>(
+            future: file.length(),
+            builder: (_, snap) => Text(
+                snap.hasData ? '$name · ${formatFileSize(snap.data!)}' : name,
+                style: const TextStyle(color: Colors.black54)),
+          ),
           const SizedBox(height: 14),
           Wrap(spacing: 10, runSpacing: 10, children: [
             for (final (label, icon) in [
@@ -1196,11 +1425,11 @@ Future<bool> showGenericSaveSheet(BuildContext context, File file) async {
     ),
   );
   if (choice == null || !context.mounted) return false;
+  if (await file.length() <= 0) throw 'Nothing to save (0 bytes)';
   final docs = await getApplicationDocumentsDirectory();
   switch (choice) {
     case 'WhatsApp':
     case 'Telegram':
-      // Direct to that app's chat picker, never the generic sheet.
       final ok = await _shareChannel.invokeMethod<bool>('shareTo', {
         'app': choice.toLowerCase(),
         'paths': [file.path],
@@ -1209,26 +1438,25 @@ Future<bool> showGenericSaveSheet(BuildContext context, File file) async {
       });
       if (ok != true) throw '$choice is not installed on this phone';
     case 'Phone Storage':
-      await saveBytesToDownloads(name, bytes);
+      await saveFileToDownloads(file);
     case 'Gallery':
       if (name.toLowerCase().endsWith('.jpg') ||
           name.toLowerCase().endsWith('.jpeg') ||
           name.toLowerCase().endsWith('.png')) {
-        await _galleryChannel.invokeMethod<String>('saveImage',
-            {'bytes': bytes, 'name': name, 'folder': 'SP Docs Pro'});
+        await saveImageFileToGallery(file, name: name, folder: 'SP Docs Pro');
       } else {
-        await saveBytesToDownloads(name, bytes);
+        await saveFileToDownloads(file);
       }
     case 'Private Folder':
       final dir = Directory('${docs.path}/private');
       await dir.create(recursive: true);
-      await File('${dir.path}/$name').writeAsBytes(bytes, flush: true);
+      await file.copy('${dir.path}/$name');
     case 'Drive / More':
       await Share.shareXFiles([XFile(file.path)], subject: name);
     case 'Save in App':
       final dir = Directory('${docs.path}/library');
       await dir.create(recursive: true);
-      await File('${dir.path}/$name').writeAsBytes(bytes, flush: true);
+      await file.copy('${dir.path}/$name');
   }
   if (context.mounted) {
     showActionFeedback(context, FeedbackKind.save, message: 'Saved');

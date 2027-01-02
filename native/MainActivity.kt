@@ -1,7 +1,7 @@
 // Native channels for SP Docs Pro:
 //  - pdf_tools_shubh/gallery : save JPG to Gallery (MediaStore) + open image
 //  - pdftools/share          : direct share to WhatsApp / Telegram
-//  - pdftools/openwith       : PDF opened with SP Docs Pro (VIEW intent) -> bytes
+//  - sp_docs/native          : fd open, metadata, cache copy, PDF picker
 // NOTE: No package line in this file — the workflow splices the generated
 // MainActivity.kt package line above this content.
 import android.content.ActivityNotFoundException
@@ -16,6 +16,10 @@ import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.system.Os
+import android.system.OsConstants
 import android.view.WindowManager
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -24,20 +28,30 @@ import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : FlutterFragmentActivity() {
-    private var openWithChannel: MethodChannel? = null
     private var pendingPdfUri: Uri? = null
     private var pendingPdfName: String? = null
     private val pendingPermissions = mutableMapOf<Int, (Boolean) -> Unit>()
     private var pendingCreateResult: MethodChannel.Result? = null
     private var pendingCreateBytes: ByteArray? = null
     private var pendingPickResult: MethodChannel.Result? = null
+    private var fastChannel: MethodChannel? = null
+    private var pendingExternalUri: Uri? = null
+    private var pendingExternalMime: String? = null
+    private var pendingPickPdfResult: MethodChannel.Result? = null
+    private var pendingCreatePathResult: MethodChannel.Result? = null
+    private var pendingCreatePath: String? = null
+    private val ioExecutor = Executors.newCachedThreadPool()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val copyJobs = ConcurrentHashMap<String, AtomicBoolean>()
 
     /// Runtime permissions are requested once, just before the feature
     /// that needs them (or from Settings > Permissions). Documents use
@@ -111,6 +125,36 @@ class MainActivity : FlutterFragmentActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 7106) {
+            val result = pendingPickPdfResult ?: return
+            pendingPickPdfResult = null
+            val uri = data?.data
+            if (resultCode != RESULT_OK || uri == null) {
+                result.success(null); return
+            }
+            takePersistable(uri, data.flags)
+            replyFast(result) { describeDocument(uri) }
+            return
+        }
+        if (requestCode == 7107) {
+            val result = pendingCreatePathResult ?: return
+            val path = pendingCreatePath
+            pendingCreatePathResult = null
+            pendingCreatePath = null
+            val uri = data?.data
+            if (resultCode != RESULT_OK || uri == null || path == null) {
+                result.success(null); return
+            }
+            ioExecutor.execute {
+                try {
+                    writeFileVerified(uri, File(path), "wt")
+                    mainHandler.post { result.success(uri.toString()) }
+                } catch (e: Exception) {
+                    mainHandler.post { result.error("SAVE_FAILED", e.message, null) }
+                }
+            }
+            return
+        }
         if (requestCode == 7103) {
             val result = pendingPickResult ?: return
             pendingPickResult = null
@@ -119,11 +163,8 @@ class MainActivity : FlutterFragmentActivity() {
                 result.success(null); return
             }
             takePersistable(uri, data.flags)
-            readPdfAsync(uri, displayName(uri)) { payload ->
-                if (payload == null) {
-                    result.error("OPEN_FAILED", "Picked file could not be read", null)
-                } else result.success(payload)
-            }
+            // Metadata only: reader opens by fd, no pre-copy/bytes.
+            replyFast(result) { describeDocument(uri) }
             return
         }
         if (requestCode != 7102) return
@@ -358,13 +399,7 @@ class MainActivity : FlutterFragmentActivity() {
                             result.error("OPEN_FAILED", "uri missing", null)
                         } else {
                             val uri = Uri.parse(uriText)
-                            readPdfAsync(uri, displayName(uri)) { payload ->
-                                if (payload == null) result.error(
-                                    "OPEN_FAILED",
-                                    "Phone file could not be opened. It may have been moved or deleted.",
-                                    null)
-                                else result.success(payload)
-                            }
+                            replyFast(result) { describeDocument(uri) }
                         }
                     }
                     "releaseUriPermission" -> {
@@ -378,6 +413,88 @@ class MainActivity : FlutterFragmentActivity() {
                             }
                         } catch (_: Exception) {}
                         result.success(true)
+                    }
+                    "saveFileFromPath" -> {
+                        val path = call.argument<String>("path")
+                        val name = call.argument<String>("name") ?: "document.pdf"
+                        val mime = call.argument<String>("mime")
+                            ?: "application/octet-stream"
+                        if (path.isNullOrBlank() || !File(path).exists()) {
+                            result.error("SAVE_FAILED", "Nothing to save (0 bytes)", null)
+                        } else ensureStoragePermission { granted ->
+                            if (!granted) {
+                                result.error("PERMISSION_DENIED",
+                                    "Storage permission denied. Tap Allow to save to Downloads.", null)
+                            } else ioExecutor.execute {
+                                try {
+                                    val uri = saveFilePathToDownloads(File(path), name, mime)
+                                    mainHandler.post { result.success(uri) }
+                                } catch (e: Exception) {
+                                    mainHandler.post { result.error("SAVE_FAILED", e.message, null) }
+                                }
+                            }
+                        }
+                    }
+                    "saveImageFromPath" -> {
+                        val path = call.argument<String>("path")
+                        val name = call.argument<String>("name") ?: "image.jpg"
+                        val folder = call.argument<String>("folder") ?: "SP Docs Pro"
+                        if (path.isNullOrBlank() || !File(path).exists()) {
+                            result.error("SAVE_FAILED", "Nothing to save (0 bytes)", null)
+                        } else ensureStoragePermission { granted ->
+                            if (!granted) {
+                                result.error("PERMISSION_DENIED",
+                                    "Storage permission denied. Tap Allow to save to Gallery.", null)
+                            } else ioExecutor.execute {
+                                try {
+                                    val uri = saveImagePath(File(path), name, folder)
+                                    mainHandler.post { result.success(uri) }
+                                } catch (e: Exception) {
+                                    mainHandler.post { result.error("SAVE_FAILED", e.message, null) }
+                                }
+                            }
+                        }
+                    }
+                    "createDocumentFromPath" -> {
+                        val path = call.argument<String>("path")
+                        val name = call.argument<String>("name") ?: "document.pdf"
+                        val mime = call.argument<String>("mime")
+                            ?: "application/octet-stream"
+                        if (path.isNullOrBlank() || !File(path).exists()) {
+                            result.error("SAVE_FAILED", "Nothing to save (0 bytes)", null)
+                        } else if (pendingCreatePathResult != null) {
+                            result.error("SAVE_FAILED", "Save picker already open", null)
+                        } else {
+                            pendingCreatePathResult = result
+                            pendingCreatePath = path
+                            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = mime
+                                putExtra(Intent.EXTRA_TITLE, name)
+                            }
+                            try {
+                                @Suppress("DEPRECATION")
+                                startActivityForResult(intent, 7107)
+                            } catch (e: Exception) {
+                                pendingCreatePathResult = null
+                                pendingCreatePath = null
+                                result.error("SAVE_FAILED", e.message, null)
+                            }
+                        }
+                    }
+                    "writeFileToUri" -> {
+                        val uriText = call.argument<String>("uri")
+                        val path = call.argument<String>("path")
+                        if (uriText.isNullOrBlank() || path.isNullOrBlank()) {
+                            result.error("SAVE_FAILED", "uri/path missing", null)
+                        } else ioExecutor.execute {
+                            try {
+                                writeFileVerified(Uri.parse(uriText), File(path), "wt")
+                                mainHandler.post { result.success(true) }
+                            } catch (e: Exception) {
+                                mainHandler.post { result.error("SAVE_FAILED", e.message, null) }
+                            }
+                        }
                     }
                     else -> result.notImplemented()
                 }
@@ -404,27 +521,71 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             }
 
-        // ---- Open with SP Docs Pro (VIEW pdf intent) ----
-        openWithChannel = MethodChannel(messenger, "pdftools/openwith")
-        openWithChannel?.setMethodCallHandler { call, result ->
+        // ---- Fast external open / password-tool picker (Claude v46) ----
+        fastChannel = MethodChannel(messenger, "sp_docs/native")
+        fastChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
-                "getInitialPdf" -> {
-                    val uri = pendingPdfUri
-                    val name = pendingPdfName
-                    pendingPdfUri = null
-                    pendingPdfName = null
-                    if (uri == null) {
-                        result.success(null)
+                "getInitial" -> result.success(initialExternalPayload())
+                "describe" -> {
+                    val uriText = call.argument<String>("uri")
+                    if (uriText.isNullOrBlank()) result.success(null)
+                    else replyFast(result) { describeDocument(Uri.parse(uriText)) }
+                }
+                "openFd" -> {
+                    val uriText = call.argument<String>("uri")
+                    if (uriText.isNullOrBlank()) result.success(null)
+                    else replyFast(result) { openFd(Uri.parse(uriText)) }
+                }
+                "persist" -> {
+                    val uriText = call.argument<String>("uri")
+                    result.success(!uriText.isNullOrBlank() && persistUri(Uri.parse(uriText)))
+                }
+                "cancel" -> {
+                    copyJobs[call.argument<String>("job")]?.set(true)
+                    result.success(null)
+                }
+                "copyToCache" -> {
+                    val job = call.argument<String>("job") ?: "job"
+                    val uriText = call.argument<String>("uri")
+                    val name = call.argument<String>("name") ?: "Document.pdf"
+                    if (uriText.isNullOrBlank()) {
+                        result.error("OPEN_FAILED", "uri missing", null)
                     } else {
-                        readPdfAsync(uri, name) { payload ->
-                            result.success(payload)
+                        val cancelled = AtomicBoolean(false)
+                        copyJobs[job] = cancelled
+                        replyFast(result) {
+                            try {
+                                copyUriToCache(Uri.parse(uriText), name, job, cancelled)
+                            } finally {
+                                copyJobs.remove(job)
+                            }
+                        }
+                    }
+                }
+                "pickPdf" -> {
+                    if (pendingPickPdfResult != null) {
+                        result.error("OPEN_FAILED", "Picker already open", null)
+                    } else {
+                        pendingPickPdfResult = result
+                        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "application/pdf"
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                        }
+                        try {
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(pick, 7106)
+                        } catch (e: Exception) {
+                            pendingPickPdfResult = null
+                            result.error("OPEN_FAILED", e.message, null)
                         }
                     }
                 }
                 else -> result.notImplemented()
             }
         }
-        // Cold start from a VIEW intent: stash it for getInitialPdf.
+        // Cold start from a VIEW/SEND intent: stash metadata only.
         captureViewIntent(intent)
     }
 
@@ -433,17 +594,16 @@ class MainActivity : FlutterFragmentActivity() {
         setIntent(intent)
         val uri = viewPdfUri(intent) ?: return
         takePersistable(uri, intent.flags)
-        val name = displayName(uri)
-        val channel = openWithChannel
-        if (channel == null) {
+        val payload = externalPayload(uri, intent.type)
+        if (fastChannel == null) {
+            pendingExternalUri = uri
+            pendingExternalMime = intent.type
             pendingPdfUri = uri
-            pendingPdfName = name
+            pendingPdfName = payload["name"] as String
         } else {
-            readPdfAsync(uri, name) { payload ->
-                if (payload != null) {
-                    channel.invokeMethod("onPdfOpened", payload)
-                }
-            }
+            // Reader route is pushed from this metadata immediately;
+            // provider name/size and document bytes are never awaited here.
+            fastChannel?.invokeMethod("open", payload)
         }
     }
 
@@ -460,32 +620,231 @@ class MainActivity : FlutterFragmentActivity() {
     private fun captureViewIntent(intent: Intent?) {
         val uri = viewPdfUri(intent) ?: return
         takePersistable(uri, intent?.flags ?: 0)
+        pendingExternalUri = uri
+        pendingExternalMime = intent?.type
         pendingPdfUri = uri
-        pendingPdfName = displayName(uri)
+        pendingPdfName = uri.lastPathSegment?.substringAfterLast('/')
+            ?.takeIf { it.isNotBlank() } ?: "Document.pdf"
     }
 
     private fun viewPdfUri(intent: Intent?): Uri? {
-        if (intent == null || intent.action != Intent.ACTION_VIEW) return null
-        return intent.data
+        if (intent == null) return null
+        val uri = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+            }
+            else -> null
+        } ?: return null
+        if (uri.scheme != "content" && uri.scheme != "file") return null
+        // Another app must never make us open our own private files.
+        if (uri.scheme == "file") {
+            val path = uri.path ?: return null
+            try {
+                val canonical = File(path).canonicalPath
+                if (canonical.startsWith(applicationInfo.dataDir) ||
+                    canonical.startsWith("/data/data/")) return null
+            } catch (_: Exception) {
+                return null
+            }
+        }
+        return uri
     }
 
-    private fun displayName(uri: Uri): String {
+    private fun externalPayload(uri: Uri, mime: String?): Map<String, Any> {
+        val segment = uri.lastPathSegment?.substringAfterLast('/')
+        val name = if (!segment.isNullOrBlank()) segment else "Document.pdf"
+        val payload = mutableMapOf<String, Any>(
+            "uri" to uri.toString(),
+            "name" to name,
+            "size" to -1L
+        )
+        if (!mime.isNullOrBlank()) payload["mime"] = mime
+        if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+            payload["path"] = uri.path!!
+            try {
+                val f = File(uri.path!!)
+                if (f.exists()) payload["size"] = f.length()
+            } catch (_: Exception) {}
+        }
+        return payload
+    }
+
+    private fun initialExternalPayload(): Map<String, Any>? {
+        val uri = pendingExternalUri ?: pendingPdfUri ?: return null
+        val mime = pendingExternalMime
+        pendingExternalUri = null
+        pendingExternalMime = null
+        pendingPdfUri = null
+        pendingPdfName = null
+        return externalPayload(uri, mime)
+    }
+
+    private fun replyFast(result: MethodChannel.Result, work: () -> Any?) {
+        ioExecutor.execute {
+            try {
+                val value = work()
+                mainHandler.post { result.success(value) }
+            } catch (e: Exception) {
+                mainHandler.post { result.error("OPEN_FAILED", e.message, null) }
+            }
+        }
+    }
+
+    /// Name/size/mime only. Never reads document content.
+    private fun describeDocument(uri: Uri): Map<String, Any> {
+        var name = uri.lastPathSegment?.substringAfterLast('/')
+            ?.takeIf { it.isNotBlank() } ?: "Document.pdf"
+        var size = -1L
+        var mime: String? = null
+        if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+            val f = File(uri.path!!)
+            if (f.exists()) {
+                name = f.name
+                size = f.length()
+            }
+            return mapOf(
+                "uri" to uri.toString(), "path" to (uri.path ?: ""),
+                "name" to name, "size" to size
+            )
+        }
+        try { mime = contentResolver.getType(uri) } catch (_: Exception) {}
         try {
             contentResolver.query(
-                uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0) {
-                        val n = cursor.getString(idx)
-                        if (!n.isNullOrBlank()) return n
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null, null, null
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val n = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val s = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (n >= 0 && !c.isNull(n)) {
+                        c.getString(n)?.takeIf { it.isNotBlank() }?.let { name = it }
                     }
+                    if (s >= 0 && !c.isNull(s)) size = c.getLong(s)
                 }
             }
-        } catch (_: Exception) {
-            // Fall through to the URI segment.
+        } catch (_: Exception) {}
+        if (size <= 0) size = queryDocumentSize(uri)
+        val payload = mutableMapOf<String, Any>(
+            "uri" to uri.toString(), "name" to name, "size" to size
+        )
+        if (!mime.isNullOrBlank()) payload["mime"] = mime!!
+        return payload
+    }
+
+    /// Detached seekable fd: Dart owns it and closes it.
+    /// Null means the provider cannot give random access; Dart then
+    /// shows the reader and falls back to a progress copy.
+    private fun openFd(uri: Uri): Map<String, Any>? {
+        if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+            val f = File(uri.path!!)
+            if (!f.exists() || f.length() <= 0) return null
+            val pfd = android.os.ParcelFileDescriptor.open(
+                f, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+            return mapOf("fd" to pfd.detachFd(), "size" to f.length())
         }
-        return uri.lastPathSegment?.substringAfterLast('/') ?: "document.pdf"
+        val pfd = try {
+            contentResolver.openFileDescriptor(uri, "r")
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        return try {
+            // Pipes fail lseek; regular provider files pass.
+            Os.lseek(pfd.fileDescriptor, 0, OsConstants.SEEK_CUR)
+            val size = pfd.statSize
+            if (size <= 0) {
+                pfd.close(); null
+            } else {
+                mapOf("fd" to pfd.detachFd(), "size" to size)
+            }
+        } catch (_: Exception) {
+            try { pfd.close() } catch (_: Exception) {}
+            null
+        }
+    }
+
+    private fun persistUri(uri: Uri): Boolean = try {
+        contentResolver.takePersistableUriPermission(
+            uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        true
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun copyUriToCache(
+        uri: Uri, name: String, job: String, cancelled: AtomicBoolean
+    ): String {
+        if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+            val f = File(uri.path!!)
+            if (f.exists() && f.length() > 0) return f.absolutePath
+        }
+        val dir = File(cacheDir, "sp_open").apply { mkdirs() }
+        val safe = name.replace(Regex("[^\p{L}\p{N}._ -]"), "_")
+            .takeLast(60).ifBlank { "Document.pdf" }
+        val size = describeDocument(uri)["size"] as? Long ?: -1L
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(uri.toString().toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }.take(20)
+        val target = File(dir, "${digest}_${size}_$safe")
+        if (size > 0 && target.exists() && target.length() == size) {
+            target.setLastModified(System.currentTimeMillis())
+            return target.absolutePath
+        }
+        if (size > 0 && dir.usableSpace < size + 50L * 1024 * 1024) {
+            throw IllegalStateException("Not enough storage")
+        }
+        trimFastCache(dir, target)
+        val part = File.createTempFile("copy", ".part", dir)
+        try {
+            val input = contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("Could not read this file")
+            input.use { stream ->
+                FileOutputStream(part).use { output ->
+                    val buffer = ByteArray(256 * 1024)
+                    var done = 0L
+                    var last = -1
+                    while (true) {
+                        if (cancelled.get()) throw InterruptedException("Cancelled")
+                        val n = stream.read(buffer)
+                        if (n < 0) break
+                        if (n == 0) continue
+                        output.write(buffer, 0, n)
+                        done += n
+                        val percent = if (size > 0) (done * 100 / size).toInt() else -1
+                        if (percent != last) {
+                            last = percent
+                            val value = if (percent < 0) -1.0 else percent / 100.0
+                            mainHandler.post {
+                                fastChannel?.invokeMethod(
+                                    "progress", mapOf("job" to job, "value" to value))
+                            }
+                        }
+                    }
+                    output.flush()
+                    try { output.fd.sync() } catch (_: Exception) {}
+                }
+            }
+            if (part.length() <= 0) throw IllegalStateException("This file is empty")
+            if (target.exists()) target.delete()
+            if (!part.renameTo(target)) {
+                part.copyTo(target, overwrite = true)
+                part.delete()
+            }
+            return target.absolutePath
+        } finally {
+            try { part.delete() } catch (_: Exception) {}
+        }
+    }
+
+    private fun trimFastCache(dir: File, keep: File) {
+        var total = 0L
+        dir.listFiles()?.sortedByDescending { it.lastModified() }?.forEach {
+            if (it.name.endsWith(".part") || it == keep) return@forEach
+            total += it.length()
+            if (total > 500L * 1024 * 1024) it.delete()
+        }
     }
 
     private fun queryDocumentSize(uri: Uri): Long {
@@ -513,254 +872,6 @@ class MainActivity : FlutterFragmentActivity() {
             // Fall through to unknown size.
         }
         return -1L
-    }
-
-    private fun largeCacheFile(uri: Uri, name: String, size: Long): File {
-        val dir = File(cacheDir, "large_docs")
-        if (!dir.exists()) dir.mkdirs()
-        // Opportunistic cleanup: streamed copies are a cache, not a
-        // second library. Recent/Resume keep the original URI, so an
-        // old cache file can always be recreated by streaming again.
-        try {
-            val cutoff = System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L
-            dir.listFiles()?.forEach { old ->
-                if (old.isFile && old.lastModified() < cutoff) old.delete()
-            }
-        } catch (_: Exception) {
-        }
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(uri.toString().toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-            .take(20)
-        val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            .take(80)
-            .ifBlank { "document.pdf" }
-        return File(dir, "$digest-$size-$safeName")
-    }
-
-    /// Stream-copy a content URI to an app-private cache file in
-    /// 64 KiB chunks. The whole file is never held in RAM and never
-    /// crosses the MethodChannel as bytes.
-    private fun streamUriToCache(
-        uri: Uri,
-        name: String,
-        expectedSize: Long,
-        prefix: ByteArray = ByteArray(0)
-    ): File? {
-        val dest = largeCacheFile(uri, name, expectedSize)
-        if (prefix.isEmpty() && expectedSize > 0 && dest.exists() &&
-            dest.length() == expectedSize
-        ) {
-            return dest
-        }
-        val tmp = File(dest.parentFile, dest.name + ".tmp")
-        try {
-            if (tmp.exists()) tmp.delete()
-            FileOutputStream(tmp).use { out ->
-                if (prefix.isNotEmpty()) out.write(prefix)
-                val input = contentResolver.openInputStream(uri)
-                    ?: return null
-                input.use { stream ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val read = stream.read(buffer)
-                        if (read < 0) break
-                        if (read > 0) out.write(buffer, 0, read)
-                    }
-                }
-                out.flush()
-                try {
-                    out.fd.sync()
-                } catch (_: Exception) {
-                }
-            }
-            if (tmp.length() <= 0L) {
-                tmp.delete()
-                return null
-            }
-            if (dest.exists()) dest.delete()
-            if (!tmp.renameTo(dest)) {
-                tmp.copyTo(dest, overwrite = true)
-                tmp.delete()
-            }
-            return dest
-        } catch (_: Exception) {
-            try {
-                tmp.delete()
-            } catch (_: Exception) {
-            }
-            return null
-        }
-    }
-
-    /// Opens a document off the main thread.
-    ///
-    /// Small known-size files keep the old {name, bytes} payload.
-    /// Large files (>= 64 MiB) and unknown-size files are streamed
-    /// to a cache file and return {name, path, uri, size, mime}
-    /// with no bytes. If a provider lies about SIZE and a supposedly
-    /// small file grows past the threshold while reading, the read
-    /// switches to the same streamed-file route.
-    private fun readPdfAsync(
-        uri: Uri,
-        name: String?,
-        callback: (Map<String, Any>?) -> Unit
-    ) {
-        Thread {
-            val payload: Map<String, Any>? = try {
-                val display = if (name.isNullOrBlank()) {
-                    displayName(uri)
-                } else {
-                    name
-                }
-                val mime = try {
-                    contentResolver.getType(uri)
-                } catch (_: Exception) {
-                    null
-                }
-                // Some senders use file:// instead of content://.
-                // A large local file can be opened directly by path;
-                // never read it into memory first.
-                var earlyPayload: Map<String, Any>? = null
-                if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
-                    val local = File(uri.path!!)
-                    if (local.exists() && local.length() > 0) {
-                        val threshold = 64L * 1024L * 1024L
-                        if (local.length() >= threshold) {
-                            earlyPayload = mapOf(
-                                "name" to display,
-                                "path" to local.absolutePath,
-                                "uri" to uri.toString(),
-                                "size" to local.length(),
-                                "mime" to (mime ?: "")
-                            )
-                        }
-                    }
-                }
-                val knownSize = queryDocumentSize(uri)
-                val threshold = 64L * 1024L * 1024L
-                if (earlyPayload != null) {
-                    earlyPayload
-                } else if (knownSize < 0 || knownSize >= threshold) {
-                    val file = streamUriToCache(uri, display, knownSize)
-                    if (file == null) null else mapOf(
-                        "name" to display,
-                        "path" to file.absolutePath,
-                        "uri" to uri.toString(),
-                        "size" to file.length(),
-                        "mime" to (mime ?: "")
-                    )
-                } else {
-                    val input = contentResolver.openInputStream(uri)
-                    if (input == null) {
-                        null
-                    } else {
-                        var overflowPrefix: ByteArray? = null
-                        val bytes = input.use { stream ->
-                            val out = ByteArrayOutputStream()
-                            val buffer = ByteArray(64 * 1024)
-                            var total = 0L
-                            while (true) {
-                                val read = stream.read(buffer)
-                                if (read < 0) break
-                                if (read == 0) continue
-                                total += read
-                                if (total >= threshold) {
-                                    // Provider size was wrong. Keep
-                                    // only the already-read prefix in
-                                    // RAM (< threshold + one chunk),
-                                    // then stream the rest to disk by
-                                    // reopening below.
-                                    out.write(buffer, 0, read)
-                                    overflowPrefix = out.toByteArray()
-                                    break
-                                }
-                                out.write(buffer, 0, read)
-                            }
-                            out.toByteArray()
-                        }
-                        val prefix = overflowPrefix
-                        if (prefix != null) {
-                            // Reopen and skip the prefix bytes while
-                            // streaming, so no byte is duplicated.
-                            val dest = largeCacheFile(uri, display, -1L)
-                            val tmp = File(dest.parentFile, dest.name + ".tmp")
-                            var copied: File? = null
-                            try {
-                                if (tmp.exists()) tmp.delete()
-                                FileOutputStream(tmp).use { out ->
-                                    out.write(prefix)
-                                    val again = contentResolver
-                                        .openInputStream(uri)
-                                        ?: throw IllegalStateException(
-                                            "Could not reopen file")
-                                    again.use { stream ->
-                                        var skipped = 0L
-                                        val skipBuffer = ByteArray(64 * 1024)
-                                        while (skipped < prefix.size) {
-                                            val want = minOf(
-                                                skipBuffer.size.toLong(),
-                                                prefix.size - skipped
-                                            ).toInt()
-                                            val read = stream.read(
-                                                skipBuffer, 0, want)
-                                            if (read < 0) break
-                                            skipped += read
-                                        }
-                                        val buffer = ByteArray(64 * 1024)
-                                        while (true) {
-                                            val read = stream.read(buffer)
-                                            if (read < 0) break
-                                            if (read > 0) {
-                                                out.write(buffer, 0, read)
-                                            }
-                                        }
-                                    }
-                                    out.flush()
-                                    try {
-                                        out.fd.sync()
-                                    } catch (_: Exception) {
-                                    }
-                                }
-                                if (tmp.length() > 0L) {
-                                    if (dest.exists()) dest.delete()
-                                    if (!tmp.renameTo(dest)) {
-                                        tmp.copyTo(dest, overwrite = true)
-                                        tmp.delete()
-                                    }
-                                    copied = dest
-                                }
-                            } catch (_: Exception) {
-                                try {
-                                    tmp.delete()
-                                } catch (_: Exception) {
-                                }
-                            }
-                            if (copied == null) null else mapOf(
-                                "name" to display,
-                                "path" to copied.absolutePath,
-                                "uri" to uri.toString(),
-                                "size" to copied.length(),
-                                "mime" to (mime ?: "")
-                            )
-                        } else if (bytes.isEmpty()) {
-                            null
-                        } else {
-                            mapOf(
-                                "name" to display,
-                                "bytes" to bytes,
-                                "uri" to uri.toString(),
-                                "size" to bytes.size,
-                                "mime" to (mime ?: "")
-                            )
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-                null
-            }
-            runOnUiThread { callback(payload) }
-        }.start()
     }
 
     /// Shares files straight into WhatsApp / Telegram via FileProvider.
@@ -1002,6 +1113,152 @@ class MainActivity : FlutterFragmentActivity() {
                 this, arrayOf(file.absolutePath), arrayOf(mime), null)
             return file.absolutePath
         }
+    }
+
+
+    /// Stream a file to a content URI without loading it into RAM.
+    private fun writeFileVerified(uri: Uri, file: File, mode: String? = null) {
+        if (!file.exists() || file.length() <= 0) {
+            throw IllegalStateException("Nothing to save (0 bytes)")
+        }
+        val stream: OutputStream = (if (mode == null)
+            contentResolver.openOutputStream(uri)
+        else contentResolver.openOutputStream(uri, mode))
+            ?: throw IllegalStateException("Could not open location for writing")
+        stream.use { out ->
+            file.inputStream().use { input ->
+                val buffer = ByteArray(256 * 1024)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    if (n > 0) out.write(buffer, 0, n)
+                }
+            }
+            out.flush()
+            if (out is FileOutputStream) {
+                try { out.fd.sync() } catch (_: Exception) {}
+            }
+        }
+        val stored = storedSize(uri)
+        if (stored in 0 until file.length()) {
+            throw IllegalStateException(
+                "Save incomplete: only $stored of ${file.length()} bytes written")
+        }
+        try { contentResolver.notifyChange(uri, null) } catch (_: Exception) {}
+    }
+
+    private fun copyFileVerified(src: File, dest: File) {
+        if (!src.exists() || src.length() <= 0) {
+            throw IllegalStateException("Nothing to save (0 bytes)")
+        }
+        dest.parentFile?.mkdirs()
+        FileOutputStream(dest).use { out ->
+            src.inputStream().use { input ->
+                val buffer = ByteArray(256 * 1024)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    if (n > 0) out.write(buffer, 0, n)
+                }
+            }
+            out.flush()
+            try { out.fd.sync() } catch (_: Exception) {}
+        }
+        if (dest.length() != src.length()) {
+            throw IllegalStateException(
+                "Save incomplete: only ${dest.length()} of ${src.length()} bytes written")
+        }
+    }
+
+    private fun saveImagePath(file: File, name: String, folder: String): String {
+        val safeName = if (name.lowercase().endsWith(".jpg") ||
+            name.lowercase().endsWith(".jpeg")) name else "$name.jpg"
+        val relPath = "Pictures/SP Docs Pro/$folder"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, safeName)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.RELATIVE_PATH, relPath)
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val collection = MediaStore.Images.Media.getContentUri(
+                MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val uri = contentResolver.insert(collection, values)
+                ?: throw IllegalStateException("Could not create Gallery entry")
+            try { writeFileVerified(uri, file) } catch (e: Exception) {
+                try { contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+                throw e
+            }
+            values.clear()
+            values.put(MediaStore.Images.Media.SIZE, file.length())
+            values.put(MediaStore.Images.Media.DATE_MODIFIED,
+                System.currentTimeMillis() / 1000)
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            contentResolver.update(uri, values, null, null)
+            return uri.toString()
+        }
+        @Suppress("DEPRECATION")
+        val base = Environment.getExternalStoragePublicDirectory(
+            Environment.DIRECTORY_PICTURES)
+        val dir = File(base, "SP Docs Pro/$folder")
+        if (!dir.exists()) dir.mkdirs()
+        val dest = File(dir, safeName)
+        copyFileVerified(file, dest)
+        MediaScannerConnection.scanFile(
+            this, arrayOf(dest.absolutePath), arrayOf("image/jpeg"), null)
+        return dest.absolutePath
+    }
+
+    private fun saveFilePathToDownloads(file: File, name: String, mime: String): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, mime)
+                put(MediaStore.Downloads.RELATIVE_PATH, "Download/SP Docs Pro")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val collection = MediaStore.Downloads.getContentUri(
+                MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val uri = contentResolver.insert(collection, values)
+                ?: throw IllegalStateException(
+                    "Could not create file in Downloads/SP Docs Pro")
+            try { writeFileVerified(uri, file) } catch (e: Exception) {
+                try { contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+                throw e
+            }
+            values.clear()
+            values.put(MediaStore.Downloads.SIZE, file.length())
+            values.put(MediaStore.Downloads.DATE_MODIFIED,
+                System.currentTimeMillis() / 1000)
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            contentResolver.update(uri, values, null, null)
+            return uri.toString()
+        }
+        @Suppress("DEPRECATION")
+        val base = Environment.getExternalStoragePublicDirectory(
+            Environment.DIRECTORY_DOWNLOADS)
+        val dir = File(base, "SP Docs Pro")
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw IllegalStateException("Could not create Downloads/SP Docs Pro folder")
+        }
+        var dest = File(dir, name)
+        var n = 1
+        val dot = name.lastIndexOf('.')
+        while (dest.exists()) {
+            val stem = if (dot > 0) name.substring(0, dot) else name
+            val ext = if (dot > 0) name.substring(dot) else ""
+            dest = File(dir, "$stem ($n)$ext"); n++
+        }
+        copyFileVerified(file, dest)
+        MediaScannerConnection.scanFile(
+            this, arrayOf(dest.absolutePath), arrayOf(mime), null)
+        return dest.absolutePath
+    }
+
+    override fun onDestroy() {
+        copyJobs.values.forEach { it.set(true) }
+        ioExecutor.shutdown()
+        super.onDestroy()
     }
 
     private fun openImage(uriString: String) {

@@ -13,7 +13,6 @@ import 'festival.dart'
 import 'large_file.dart';
 import 'office_reader.dart';
 import 'phone_save.dart';
-import 'part6.dart' show Library;
 import 'part8.dart';
 import 'permissions.dart';
 import 'reader.dart';
@@ -71,24 +70,20 @@ class _MainShellState extends State<MainShell> {
   String _nickname = _defaultNickname;
   String? _photoPath;
 
-  static const _openWithChannel = MethodChannel('pdftools/openwith');
-
   @override
-  bool _incomingOpened = false;
 
   void initState() {
     super.initState();
     _loadAccount();
-    _initOpenWith();
     _maybeResumePopup();
   }
 
   /// On app reopen: "Continue previous file or open new?"
   Future<void> _maybeResumePopup() async {
     await Future<void>.delayed(const Duration(milliseconds: 2600));
-    if (!mounted || _incomingOpened) return;
+    if (!mounted) return;
     final info = await ResumeStore.load();
-    if (!mounted || info == null || _incomingOpened) return;
+    if (!mounted || info == null) return;
     final choice = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -218,54 +213,21 @@ class _MainShellState extends State<MainShell> {
       return;
     }
     if (info.hasUri) {
-      final doc = await readUriDocument(info.uri!);
-      await _openPayload(doc, initialPage: info.page);
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ReaderScreen(
+            initialExternalUri: info.uri,
+            initialFileSize: info.size > 0 ? info.size : null,
+            initialName: info.name,
+            initialPage: info.page,
+            originalPath: info.uri,
+            fallbackFilePath: info.path,
+          ),
+        ),
+      );
       return;
     }
     throw 'Previous file source is unavailable';
-  }
-
-  /// PDFs opened with SP Docs Pro from other apps (Android VIEW intent).
-  /// Native side sends small files as bytes and large files as a
-  /// streamed cache-file path: once via getInitialPdf on cold
-  /// start, then via onPdfOpened while running.
-  Future<void> _initOpenWith() async {
-    _openWithChannel.setMethodCallHandler((call) async {
-      if (call.method == 'onPdfOpened') _openIncomingPdf(call.arguments);
-      return null;
-    });
-    try {
-      final initial =
-          await _openWithChannel.invokeMethod<dynamic>('getInitialPdf');
-      if (initial != null) _openIncomingPdf(initial);
-    } catch (_) {
-      // Channel absent (e.g. tests): normal startup.
-    }
-  }
-
-  void _openIncomingPdf(dynamic data) {
-    if (!mounted || data is! Map) return;
-    final PickedDocument doc;
-    try {
-      doc = PickedDocument.fromMap(data);
-    } catch (_) {
-      return;
-    }
-    _incomingOpened = true;
-    // Post-frame: getInitialPdf can reply before the first frame on
-    // cold start, when pushing a route would be unsafe.
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted) return;
-      if (doc.uri.startsWith('content://')) {
-        await Library.rememberExternal(
-          doc.name,
-          doc.uri,
-          doc.size,
-          doc.isLarge ? null : doc.bytes,
-        );
-      }
-      if (mounted) await _openPayload(doc);
-    });
   }
 
   Future<void> _loadAccount() async {

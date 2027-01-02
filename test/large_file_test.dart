@@ -115,17 +115,16 @@ void main() {
   group('static crash-path guards', () {
     String read(String path) => File(path).readAsStringSync();
 
-    test('Android VIEW path streams instead of readBytes', () {
+    test('Android VIEW path is metadata/fd instead of readBytes', () {
       final native = read('native/MainActivity.kt');
       expect(native, contains('queryDocumentSize'));
-      expect(native, contains('streamUriToCache'));
-      expect(native, contains('ByteArray(64 * 1024)'));
+      expect(native, contains('detachFd'));
+      expect(native, contains('copyUriToCache'));
+      expect(native, contains('ByteArray(256 * 1024)'));
       expect(native, isNot(contains('it.readBytes()')));
-      // Both cold-start and warm Open With use the same safe reader.
-      expect(native, contains('getInitialPdf'));
+      expect(native, contains('getInitial'));
       expect(native, contains('onNewIntent'));
-      expect('readPdfAsync'.allMatches(native).length,
-          greaterThanOrEqualTo(4));
+      expect(native, isNot(contains('readPdfAsync')));
     });
 
     test('reader does not decrypt-copy locked PDFs on open', () {

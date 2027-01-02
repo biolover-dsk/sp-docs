@@ -143,18 +143,16 @@ Future<void> savePdf(BuildContext context, PdfDocument doc, String name) async {
 
 /// HAR save par pehle poora Save & Share sheet: watermark, page size,
 /// compress, password, WhatsApp/Telegram/Phone/Gallery/Private/Drive/App.
-Future<void> saveFileFlow(BuildContext context, File file) async {
+Future<void> saveFileFlow(BuildContext context, File file,
+    {bool initialWatermark = false}) async {
   if (!context.mounted) return;
   final name = file.path.split('/').last;
   try {
-    final bytes = await file.readAsBytes();
-    if (bytes.isEmpty) throw 'Nothing to save (0 bytes)';
-    if (!context.mounted) return;
     if (name.toLowerCase().endsWith('.pdf')) {
       await showSmartSaveSheet(context,
-          pdfBytes: bytes,
+          sourcePath: file.path,
           defaultName: name,
-          initialWatermark: false); // writePdf pehle hi laga chuka
+          initialWatermark: initialWatermark);
     } else {
       await showGenericSaveSheet(context, file);
     }

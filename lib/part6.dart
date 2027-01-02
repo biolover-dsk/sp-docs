@@ -95,11 +95,12 @@ class Library {
   /// reopened first) PLUS a private cached copy, so Recent still opens
   /// if the URI grant is lost / file moved. Cache path lives in `path`.
   static Future<void> rememberExternal(
-      String name, String uri, int size, [Uint8List? bytes]) async {
+      String name, String uri, int size,
+      [Uint8List? bytes, String? cachePath]) async {
     if (!uri.startsWith('content://')) return;
     final list = await load();
     final old = list.where((e) => e.uri == uri).firstOrNull;
-    var cachePath = old?.path ?? '';
+    var storedCachePath = cachePath ?? old?.path ?? '';
     // Large files: metadata/URI only. Never write another full
     // byte copy into Recent cache.
     if (bytes != null &&
@@ -114,13 +115,13 @@ class Library {
         if (!await f.exists() || await f.length() != bytes.length) {
           await f.writeAsBytes(bytes, flush: true);
         }
-        cachePath = f.path;
+        storedCachePath = f.path;
       } catch (_) {}
     }
     list.removeWhere((e) => e.uri == uri);
     list.insert(
         0,
-        LibEntry(name, cachePath,
+        LibEntry(name, storedCachePath,
             favorite: old?.favorite ?? false,
             folder: old?.folder ?? '',
             date: DateTime.now().millisecondsSinceEpoch,

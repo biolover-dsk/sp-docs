@@ -51,6 +51,11 @@ class SmoothPdfViewer extends StatefulWidget {
   /// must use [filePath] so PDFium streams pages from disk.
   final Uint8List? bytes;
   final String? filePath;
+
+  /// Already-open document (external fd / file route). Reusing it
+  /// deletes the old probe-dispose-reopen double-open delay.
+  final PdfDocument? document;
+  final void Function()? onViewerReady;
   final String? password;
   final bool lowMemory;
   final String name;
@@ -79,6 +84,8 @@ class SmoothPdfViewer extends StatefulWidget {
     super.key,
     this.bytes,
     this.filePath,
+    this.document,
+    this.onViewerReady,
     this.password,
     this.lowMemory = false,
     required this.name,
@@ -89,7 +96,7 @@ class SmoothPdfViewer extends StatefulWidget {
     this.pageOverlayBuilder,
     this.interactionEnabled = true,
     this.pageTurns = const [],
-  }) : assert(bytes != null || filePath != null);
+  }) : assert(bytes != null || filePath != null || document != null);
 
   @override
   State<SmoothPdfViewer> createState() => SmoothPdfViewerState();
@@ -165,6 +172,7 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
     if (!identical(old.bytes, widget.bytes) ||
         old.bytes?.length != widget.bytes?.length ||
         old.filePath != widget.filePath ||
+        !identical(old.document, widget.document) ||
         old.password != widget.password) {
       _appliedTurns.clear();
       _badgePage.value = widget.initialPage + 1;
@@ -354,6 +362,7 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
                     pageLayouts: layouts, documentSize: Size(width, y));
               },
               onViewerReady: (document, controller) {
+                widget.onViewerReady?.call();
                 _applyTurns();
                 if (_pendingMatrix != null) {
                   final m = _pendingMatrix;
@@ -375,8 +384,15 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
     );
     final password = widget.password;
     Future<String?> passwordProvider() async => password;
-    final viewer = widget.filePath != null
-        ? PdfViewer.file(
+    final viewer = widget.document != null
+        ? PdfViewer(
+            PdfDocumentRefDirect(widget.document!, autoDispose: false),
+            key: ValueKey(identityHashCode(widget.document)),
+            controller: _controller,
+            params: params,
+          )
+        : widget.filePath != null
+            ? PdfViewer.file(
             widget.filePath!,
             key: ValueKey('file:${widget.filePath}'),
             controller: _controller,

@@ -51,6 +51,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 
 import 'errors.dart';
+import 'fast/native_bridge.dart';
 import 'large_file.dart';
 import 'feedback.dart';
 import 'office_reader.dart';
@@ -251,43 +252,22 @@ class _ReaderDashboardState extends State<ReaderDashboard> {
   Future<void> _openEntry(LibEntry e) async {
     try {
       if (e.isExternal) {
-        try {
-          // Original location first. Native streams large files to
-          // a cache path; small files keep the bytes route.
-          final doc = await readUriDocument(e.uri);
-          await Library.rememberExternal(
-            e.name,
-            e.uri,
-            doc.size,
-            doc.isLarge ? null : doc.bytes,
-          );
-          await _openPayload(doc);
-          return;
-        } catch (_) {
-          // URI grant lost / file moved: cached file, then resume
-          // metadata. Large fallbacks stay file-backed.
-          final cached = await Library.cachedFile(e);
-          if (cached != null) {
-            await _openPayload(PickedDocument(
-              name: e.name,
-              uri: e.uri,
-              path: cached.path,
-              size: await cached.length(),
-            ));
-            return;
-          }
-          final r = await ResumeStore.load();
-          if (r != null && r.name == e.name && r.file != null) {
-            await _openPayload(PickedDocument(
-              name: e.name,
-              uri: e.uri,
-              path: r.file!.path,
-              size: r.size > 0 ? r.size : await r.file!.length(),
-            ));
-            return;
-          }
-          rethrow;
-        }
+        // Push the full reader immediately. It opens the content URI
+        // by fd; Recent/Resume/cache work happens after first page.
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => ReaderScreen(
+              initialExternalUri: e.uri,
+              initialFileSize: e.size > 0 ? e.size : null,
+              initialName: e.name,
+              originalPath: e.uri,
+              fallbackFilePath: e.path.isEmpty ? null : e.path,
+            ),
+          ),
+        );
+        _refresh();
+        return;
       }
       final file = File(e.path);
       final size = await file.length();
@@ -728,6 +708,12 @@ class ReaderScreen extends StatefulWidget {
   final String? originalPath;
   final int? initialPage; // resume: open at this page
 
+  /// External content:// URI (WhatsApp/Open With/Recent). The reader
+  /// screen is pushed with metadata only and opens by fd.
+  final String? initialExternalUri;
+  final String? initialMime;
+  final String? fallbackFilePath;
+
   const ReaderScreen({
     super.key,
     this.initialBytes,
@@ -736,6 +722,9 @@ class ReaderScreen extends StatefulWidget {
     this.initialName,
     this.originalPath,
     this.initialPage,
+    this.initialExternalUri,
+    this.initialMime,
+    this.fallbackFilePath,
   });
 
   @override
@@ -751,6 +740,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
   String _name = 'PDF Reader';
   String? _originalPath;
   PdfDocument? _doc; // Syncfusion doc for small-file text/bookmarks
+  pdfrx.PdfDocument? _pdfrxDoc; // one opened document reused by viewer
+  String? _externalUri;
+  String? _externalMime;
+  double? _openProgress;
+  String _openStatus = 'Opening…';
+  String? _openCopyJob;
+  bool _afterFirstPageStarted = false;
   List<_PageRef> _pages = [];
   bool _loading = true;
   bool _edited = false;
@@ -759,7 +755,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
   bool get _lockedMode => _passwordUsed != null;
   bool get _memorySafeMode => _largeMode || _lockedMode;
   bool get _hasDocument =>
-      _pageCount > 0 && (_bytes != null || _filePath != null);
+      _pageCount > 0 &&
+      (_bytes != null || _filePath != null || _pdfrxDoc != null);
 
   // Reading position / appearance
   int _current = 0;
@@ -934,7 +931,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
   void initState() {
     super.initState();
     _name = widget.initialName ?? 'PDF Reader';
-    _originalPath = widget.originalPath;
+    _originalPath = widget.originalPath ?? widget.initialExternalUri;
+    _externalUri = widget.initialExternalUri;
+    _externalMime = widget.initialMime;
+    _fileSize = widget.initialFileSize ?? 0;
     _scrollCtrl.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) => _start());
   }
@@ -976,11 +976,21 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _pairCtrl.dispose();
     _scrollCtrl.dispose();
     _doc?.dispose();
+    _pdfrxDoc?.dispose();
+    final copyJob = _openCopyJob;
+    if (copyJob != null) unawaited(Native.cancel(copyJob));
     super.dispose();
   }
 
   Future<void> _start() async {
-    if (widget.initialFilePath != null) {
+    if (widget.initialExternalUri != null) {
+      await _loadExternal(PdfInput(
+        uri: widget.initialExternalUri,
+        name: _name,
+        size: widget.initialFileSize ?? -1,
+        mime: widget.initialMime,
+      ));
+    } else if (widget.initialFilePath != null) {
       await _loadFile(
         widget.initialFilePath!,
         _name,
@@ -1051,14 +1061,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
       final picked = await pickDocumentNative();
       if (picked == null) return;
       if (picked.uri.startsWith('content://')) {
-        await Library.rememberExternal(
-          picked.name,
-          picked.uri,
-          picked.size,
-          picked.isLarge ? null : picked.bytes,
-        );
+        await _loadExternal(PdfInput(
+          uri: picked.uri,
+          name: picked.name,
+          size: picked.size,
+          mime: picked.mime,
+        ));
+      } else {
+        await _openPickedPayload(picked);
       }
-      await _openPickedPayload(picked);
       return;
     } on MissingPluginException {
       // Non-Android fallback below.
@@ -1110,26 +1121,40 @@ class _ReaderScreenState extends State<ReaderScreen> {
     Uint8List? bytes,
     String? filePath,
     PdfDocument? doc,
+    pdfrx.PdfDocument? pdfrxDoc,
     String? password,
   }) {
     _doc?.dispose();
+    final oldPdfrx = _pdfrxDoc;
+    if (oldPdfrx != null && !identical(oldPdfrx, pdfrxDoc)) {
+      unawaited(oldPdfrx.dispose());
+    }
     _autoTimer?.cancel();
     _autoTimer = null;
     _thumbs?.dispose();
-    _thumbs = filePath != null
-        ? PdfThumbnailService.file(
-            filePath,
-            sourceName: 'file:thumbs-$name-$fileSize',
+    _thumbs = pdfrxDoc != null
+        ? PdfThumbnailService.document(
+            pdfrxDoc,
+            sourceName: 'doc:thumbs-$name-$fileSize',
             fileSize: fileSize,
             password: password,
             lowMemory: isLargeDocumentSize(fileSize) || password != null,
           )
-        : PdfThumbnailService(
-            bytes!,
-            sourceName: 'memory:thumbs-$name-${bytes.length}',
-            password: password,
-            lowMemory: password != null,
-          );
+        : filePath != null
+            ? PdfThumbnailService.file(
+                filePath,
+                sourceName: 'file:thumbs-$name-$fileSize',
+                fileSize: fileSize,
+                password: password,
+                lowMemory: isLargeDocumentSize(fileSize) || password != null,
+              )
+            : PdfThumbnailService(
+                bytes!,
+                sourceName: 'memory:thumbs-$name-${bytes.length}',
+                password: password,
+                lowMemory: password != null,
+              );
+    _afterFirstPageStarted = false;
     setState(() {
       _bytes = bytes;
       _filePath = filePath;
@@ -1137,6 +1162,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _largeMode = isLargeDocumentSize(fileSize);
       _name = name;
       _doc = doc;
+      _pdfrxDoc = pdfrxDoc;
       _pages = pages;
       _passwordUsed = password;
       _current = (widget.initialPage ?? 0)
@@ -1146,7 +1172,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _edited = false;
       _editMode = false;
       _tool = _Tool.none;
-      _layout = _LayoutMode.smooth; // every PDF opens in smooth viewer
+      _layout = _LayoutMode.smooth;
       _singleFromScroll = false;
       _autoPlaying = false;
       _pageZoomed = false;
@@ -1161,24 +1187,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _searchQuery = '';
       _searchTotal = 0;
       _loading = false;
-    });
-    // Fast open: first page paints before TOC scan, resume write
-    // and annotation restore compete for CPU/IO.
-    Future<void>.delayed(const Duration(milliseconds: 900), () async {
-      if (!mounted || _name != name || _fileSize != fileSize) return;
-      _readToc();
-      await _restoreState();
-      if (bytes != null && !isLargeDocumentSize(bytes.length)) {
-        await ResumeStore.remember(name, bytes, page: _current);
-      } else {
-        await ResumeStore.rememberMetadata(
-          name,
-          path: filePath,
-          uri: _originalPath,
-          size: fileSize,
-          page: _current,
-        );
-      }
+      _openProgress = null;
     });
     if (_keepUndoOnLoad) {
       _keepUndoOnLoad = false;
@@ -1193,69 +1202,184 @@ class _ReaderScreenState extends State<ReaderScreen> {
           message: '${_pages.length} pages', big: false);
       if (_current > 0) _jumpTo(_current, animate: false);
     }
+    // If viewer-ready callback is missed (non-smooth layout), still
+    // start deferred work shortly after first paint.
+    Future<void>.delayed(const Duration(milliseconds: 1200), () {
+      if (mounted && _name == name && _fileSize == fileSize) {
+        _afterFirstPage(name, fileSize, bytes, filePath);
+      }
+    });
   }
 
-  /// File-backed open for large PDFs (and unknown-size streamed
-  /// files). PDFium probes page count/sizes from disk; Syncfusion
-  /// never parses the whole file and no decrypted copy is made.
-  /// Locked files reach the password dialog through pdfrx's
-  /// passwordProvider, with wrong-password retry and cancel.
+  void _onViewerReady() {
+    _afterFirstPage(_name, _fileSize, _bytes, _filePath);
+  }
+
+  /// Everything that used to delay opening runs here, after the
+  /// first page is already on screen.
+  void _afterFirstPage(
+      String name, int fileSize, Uint8List? bytes, String? filePath) {
+    if (_afterFirstPageStarted || !mounted) return;
+    _afterFirstPageStarted = true;
+    Future<void>.delayed(const Duration(milliseconds: 600), () async {
+      if (!mounted || _name != name || _fileSize != fileSize) return;
+      unawaited(_readTocAsync());
+      await _restoreState();
+      if (!mounted) return;
+      if (bytes != null && !isLargeDocumentSize(bytes.length)) {
+        await ResumeStore.remember(name, bytes, page: _current);
+      } else {
+        await ResumeStore.rememberMetadata(
+          name,
+          path: filePath,
+          uri: _externalUri ?? _originalPath,
+          size: fileSize,
+          page: _current,
+        );
+      }
+      await _rememberExternalAfterFirstPage(name, fileSize);
+      await _prepareWorkingCopyAfterFirstPage(name, fileSize);
+      unawaited(_prefetchPageText(_current));
+    });
+  }
+
+  Future<void> _rememberExternalAfterFirstPage(
+      String name, int fileSize) async {
+    final uri = _externalUri;
+    if (uri == null || !uri.startsWith('content://')) return;
+    try {
+      final persisted = await Native.persist(uri);
+      if (persisted) {
+        await Library.rememberExternal(name, uri, fileSize, null,
+            cachePath: _filePath);
+        return;
+      }
+      // Temporary WhatsApp grant: private cache copy in background so
+      // Recent/Resume still work after the grant expires.
+      var path = _filePath;
+      if (path == null) {
+        final job = Native.newJob();
+        path = await Native.copyToCache(
+          PdfInput(uri: uri, name: name, size: fileSize, mime: _externalMime),
+          job: job,
+        );
+        if (mounted && _filePath == null) {
+          setState(() => _filePath = path);
+        }
+      }
+      await Library.rememberExternal(name, uri, fileSize, null,
+          cachePath: path);
+      await ResumeStore.rememberMetadata(
+        name,
+        path: path,
+        uri: uri,
+        size: fileSize,
+        page: _current,
+      );
+    } catch (_) {
+      // Reading already works; Recent is best-effort background work.
+    }
+  }
+
+  /// Small external PDFs get their working bytes after first page so
+  /// edit/save tools keep working without delaying open. Large or
+  /// locked files stay memory-safe and never load whole bytes.
+  Future<void> _prepareWorkingCopyAfterFirstPage(
+      String name, int fileSize) async {
+    if (!mounted || _bytes != null || _largeMode || _lockedMode) return;
+    if (fileSize <= 0 || isLargeDocumentSize(fileSize)) return;
+    try {
+      var path = _filePath;
+      final uri = _externalUri;
+      if (path == null && uri != null && uri.startsWith('content://')) {
+        final job = Native.newJob();
+        path = await Native.copyToCache(
+          PdfInput(uri: uri, name: name, size: fileSize, mime: _externalMime),
+          job: job,
+        );
+      }
+      if (path == null || !mounted || _name != name) return;
+      final bytes = await File(path).readAsBytes();
+      if (!mounted || _name != name || bytes.isEmpty) return;
+      setState(() {
+        _bytes = bytes;
+        _filePath ??= path;
+      });
+      _lastSnap = _captureSnap();
+    } catch (_) {}
+  }
+
+  Future<String?> Function() _passwordProvider(
+      PasswordPromptState prompt, String? knownPassword) {
+    var suppliedKnown = false;
+    return () async {
+      if (knownPassword != null && !suppliedKnown) {
+        suppliedKnown = true;
+        prompt.recordEntered(knownPassword);
+        return knownPassword;
+      }
+      if (!mounted) {
+        prompt.recordCancelled();
+        return null;
+      }
+      final entered = await _askPassword(wrong: prompt.nextPromptIsWrong);
+      if (entered == null) {
+        prompt.recordCancelled();
+        return null;
+      }
+      prompt.recordEntered(entered);
+      return entered;
+    };
+  }
+
+  List<_PageRef> _pagesFromPdfrx(pdfrx.PdfDocument doc) => [
+        for (var i = 0; i < doc.pages.length; i++)
+          _PageRef(
+            orig: i,
+            size: Size(doc.pages[i].width, doc.pages[i].height),
+          ),
+      ];
+
+  /// One-document file open: the same pdfrx document goes straight
+  /// to the viewer. No probe/dispose/reopen, no Syncfusion pre-parse.
   Future<void> _loadFile(
     String path,
     String name, {
     int? size,
     String? knownPassword,
   }) async {
-    if (mounted) setState(() => _loading = true);
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _openStatus = 'Opening…';
+        _openProgress = null;
+      });
+    }
     final prompt = PasswordPromptState();
-    var suppliedKnownPassword = false;
     try {
-      final file = File(path);
-      final fileSize = size ?? await file.length();
+      final fileSize = size != null && size > 0 ? size : await File(path).length();
       if (fileSize <= 0) throw 'This PDF file is empty.';
       await pdfrx.pdfrxFlutterInitialize();
-      final probe = await pdfrx.PdfDocument.openFile(
+      final doc = await pdfrx.PdfDocument.openFile(
         path,
         useProgressiveLoading: true,
-        passwordProvider: () async {
-          if (knownPassword != null && !suppliedKnownPassword) {
-            suppliedKnownPassword = true;
-            prompt.recordEntered(knownPassword);
-            return knownPassword;
-          }
-          if (!mounted) {
-            prompt.recordCancelled();
-            return null;
-          }
-          final entered =
-              await _askPassword(wrong: prompt.nextPromptIsWrong);
-          if (entered == null) {
-            prompt.recordCancelled();
-            return null;
-          }
-          prompt.recordEntered(entered);
-          return entered;
-        },
+        passwordProvider: _passwordProvider(prompt, knownPassword),
       );
-      final pages = <_PageRef>[];
-      try {
-        for (var i = 0; i < probe.pages.length; i++) {
-          final page = probe.pages[i];
-          pages.add(_PageRef(
-            orig: i,
-            size: Size(page.width, page.height),
-          ));
-        }
-      } finally {
-        await probe.dispose();
+      if (!mounted) {
+        await doc.dispose();
+        return;
       }
-      if (!mounted) return;
-      if (pages.isEmpty) throw 'This PDF has no pages.';
+      final pages = _pagesFromPdfrx(doc);
+      if (pages.isEmpty) {
+        await doc.dispose();
+        throw 'This PDF has no pages.';
+      }
       _finishLoad(
         name: name,
         pages: pages,
         fileSize: fileSize,
         filePath: path,
+        pdfrxDoc: doc,
         password: prompt.acceptedPassword,
       );
     } catch (e) {
@@ -1269,15 +1393,233 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
   }
 
-  /// Opens small [bytes], asking for a password when locked.
-  /// Locked PDFs stay encrypted: viewer/thumbnails receive the
-  /// password through passwordProvider instead of a whole-document
-  /// decrypted copy. Syncfusion is kept only for small-file text,
-  /// bookmarks and document information.
+  /// External URI open: reader is already visible. PDF opens by fd
+  /// with random-access reads; only non-seekable providers fall back
+  /// to a progress copy. Office/image files copy with progress, then
+  /// route to the office reader.
+  Future<void> _loadExternal(PdfInput input) async {
+    final uri = input.uri;
+    if (uri == null || uri.isEmpty) return;
+    _externalUri = uri;
+    _externalMime = input.mime;
+    _originalPath = uri;
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _name = input.name;
+        if (input.size > 0) _fileSize = input.size;
+        _openStatus = 'Opening…';
+        _openProgress = null;
+      });
+    }
+    // Metadata in parallel; never blocks fd open / password dialog.
+    unawaited(() async {
+      try {
+        final described = await Native.describe(uri);
+        if (!mounted || described == null || _externalUri != uri) return;
+        setState(() {
+          if (described.name.isNotEmpty) _name = described.name;
+          if (described.size > 0) _fileSize = described.size;
+          _externalMime ??= described.mime;
+        });
+      } catch (_) {}
+    }());
+
+    final lowerName = input.name.toLowerCase();
+    final mime = input.mime?.toLowerCase() ?? '';
+    final looksPdf = mime == 'application/pdf' || lowerName.endsWith('.pdf');
+    final looksOffice = !looksPdf &&
+        (mime.isNotEmpty || lowerName.contains('.'));
+    if (looksOffice && !looksPdf) {
+      await _loadExternalNonPdf(input);
+      return;
+    }
+
+    final prompt = PasswordPromptState();
+    FdSource? source;
+    try {
+      await pdfrx.pdfrxFlutterInitialize();
+      source = await Native.openFd(uri);
+      if (source != null) {
+        try {
+          final doc = await pdfrx.PdfDocument.openCustom(
+            read: source.read,
+            fileSize: source.size,
+            sourceName:
+                'fd:${DateTime.now().microsecondsSinceEpoch}:${identityHashCode(source)}',
+            passwordProvider: _passwordProvider(prompt, null),
+            useProgressiveLoading: true,
+            onDispose: source.close,
+          );
+          source = null; // document owns the fd now
+          if (!mounted) {
+            await doc.dispose();
+            return;
+          }
+          final pages = _pagesFromPdfrx(doc);
+          if (pages.isEmpty) {
+            await doc.dispose();
+            throw 'This PDF has no pages.';
+          }
+          _finishLoad(
+            name: _name,
+            pages: pages,
+            fileSize: doc.fileSize > 0 ? doc.fileSize : _fileSize,
+            pdfrxDoc: doc,
+            password: prompt.acceptedPassword,
+          );
+          return;
+        } on pdfrx.PdfPasswordException {
+          source?.close();
+          source = null;
+          rethrow;
+        } catch (e) {
+          if (prompt.cancelled) rethrow;
+          source?.close();
+          source = null;
+          // Direct random access failed: progress-copy fallback below.
+        }
+      }
+      await _copyExternalThenLoad(input, prompt);
+    } catch (e) {
+      source?.close();
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _openProgress = null;
+      });
+      if (prompt.cancelled) {
+        if (!_hasDocument) _toast(context, 'No PDF opened');
+        return;
+      }
+      final fallback = widget.fallbackFilePath;
+      if (fallback != null && fallback.isNotEmpty) {
+        await _loadFile(fallback, _name,
+            size: _fileSize > 0 ? _fileSize : null);
+        return;
+      }
+      await showError(context, e);
+    }
+  }
+
+  Future<void> _copyExternalThenLoad(
+      PdfInput input, PasswordPromptState prompt) async {
+    if (!mounted) return;
+    final job = _openCopyJob = Native.newJob();
+    setState(() {
+      _loading = true;
+      _openStatus = 'Downloading from source app…';
+      _openProgress = -1;
+    });
+    try {
+      final path = await Native.copyToCache(
+        input,
+        job: job,
+        onProgress: (v) {
+          if (mounted) {
+            setState(() {
+              _openProgress = v;
+              _openStatus = v < 0
+                  ? 'Downloading from source app…'
+                  : 'Downloading ${(v * 100).round()}%';
+            });
+          }
+        },
+      );
+      _openCopyJob = null;
+      if (!mounted) return;
+      setState(() => _openProgress = null);
+      await _loadFile(path, _name,
+          size: input.size > 0 ? input.size : null);
+    } finally {
+      if (_openCopyJob == job) _openCopyJob = null;
+    }
+  }
+
+  Future<void> _loadExternalNonPdf(PdfInput input) async {
+    final job = _openCopyJob = Native.newJob();
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _openStatus = 'Downloading from source app…';
+        _openProgress = -1;
+      });
+    }
+    try {
+      final path = await Native.copyToCache(
+        input,
+        job: job,
+        onProgress: (v) {
+          if (mounted) {
+            setState(() {
+              _openProgress = v;
+              _openStatus = v < 0
+                  ? 'Downloading from source app…'
+                  : 'Downloading ${(v * 100).round()}%';
+            });
+          }
+        },
+      );
+      _openCopyJob = null;
+      if (!mounted) return;
+      final size = await File(path).length();
+      final header = await _headerForPath(path);
+      final route = documentOpenRoute(
+        name: _name,
+        size: size,
+        mime: _externalMime,
+        header: header,
+        hasBytes: false,
+        hasPath: true,
+      );
+      if (!mounted) return;
+      switch (route) {
+        case DocumentOpenRoute.pdfFile:
+          await _loadFile(path, _name, size: size);
+        case DocumentOpenRoute.largeOfficeBlocked:
+          setState(() {
+            _loading = false;
+            _openProgress = null;
+          });
+          await showLargeOfficeMessage(context, _name);
+        case DocumentOpenRoute.pdfBytes:
+        case DocumentOpenRoute.officeBytes:
+        case DocumentOpenRoute.officeFileSmall:
+          final bytes = await File(path).readAsBytes();
+          if (!mounted) return;
+          setState(() {
+            _loading = false;
+            _openProgress = null;
+          });
+          await Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => OfficeReaderScreen(
+                bytes: bytes,
+                name: _name,
+                originalPath: _externalUri,
+              ),
+            ),
+          );
+      }
+      unawaited(_rememberExternalAfterFirstPage(_name, size));
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _openProgress = null;
+      });
+      await showError(context, e);
+    } finally {
+      if (_openCopyJob == job) _openCopyJob = null;
+    }
+  }
+
+  /// Opens [bytes] through pdfrx first (password dialog + first page
+  /// fast). Syncfusion is no longer parsed before the viewer; text,
+  /// outline and info use pdfrx fallbacks / lazy extraction.
   Future<void> _load(Uint8List bytes, String name) async {
     if (isLargeDocumentSize(bytes.length)) {
-      // Defensive route for any old caller that already has bytes:
-      // spill to a private file and continue file-backed.
       try {
         final dir = await getTemporaryDirectory();
         final cacheDir = Directory('${dir.path}/large_docs');
@@ -1297,81 +1639,48 @@ class _ReaderScreenState extends State<ReaderScreen> {
       }
       return;
     }
-
-    setState(() => _loading = true);
-    String? password;
-    PdfDocument? doc;
-    while (doc == null) {
-      try {
-        doc = password == null
-            ? PdfDocument(inputBytes: bytes)
-            : PdfDocument(inputBytes: bytes, password: password);
-      } catch (e) {
-        if (!mounted) return;
-        // If Syncfusion cannot handle this encryption but PDFium
-        // can, switch to file-backed memory-safe reading instead
-        // of looping on a correct password.
-        if (password != null) {
-          try {
-            await pdfrx.pdfrxFlutterInitialize();
-            final probe = await pdfrx.PdfDocument.openData(
-              bytes,
-              sourceName: 'locked-probe-$name-${bytes.length}',
-              passwordProvider: () async => password,
-              useProgressiveLoading: true,
-            );
-            await probe.dispose();
-            final dir = await getTemporaryDirectory();
-            final cacheDir = Directory('${dir.path}/large_docs');
-            await cacheDir.create(recursive: true);
-            final safe = name.replaceAll(RegExp(r'[^\w.\-]'), '_');
-            final file = File(
-                '${cacheDir.path}/locked-${bytes.length}-${identityHashCode(bytes)}-$safe');
-            if (!await file.exists() ||
-                await file.length() != bytes.length) {
-              await file.writeAsBytes(bytes, flush: true);
-            }
-            await _loadFile(
-              file.path,
-              name,
-              size: bytes.length,
-              knownPassword: password,
-            );
-            return;
-          } catch (_) {
-            // Wrong password or unsupported file: ask again below.
-          }
-        }
-        if (!mounted) return;
-        final entered = await _askPassword(
-            wrong: password != null, error: e);
-        if (entered == null) {
-          if (mounted) setState(() => _loading = false);
-          if (!_hasDocument && mounted) {
-            _toast(context, 'No PDF opened');
-          }
-          return;
-        }
-        password = entered;
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _openStatus = 'Opening…';
+        _openProgress = null;
+      });
+    }
+    final prompt = PasswordPromptState();
+    try {
+      await pdfrx.pdfrxFlutterInitialize();
+      final doc = await pdfrx.PdfDocument.openData(
+        bytes,
+        sourceName: 'memory:$name-${bytes.length}-${identityHashCode(bytes)}',
+        passwordProvider: _passwordProvider(prompt, null),
+        useProgressiveLoading: true,
+      );
+      if (!mounted) {
+        await doc.dispose();
+        return;
       }
+      final pages = _pagesFromPdfrx(doc);
+      if (pages.isEmpty) {
+        await doc.dispose();
+        throw 'This PDF has no pages.';
+      }
+      _finishLoad(
+        name: name,
+        pages: pages,
+        fileSize: bytes.length,
+        bytes: bytes,
+        pdfrxDoc: doc,
+        password: prompt.acceptedPassword,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      if (prompt.cancelled) {
+        if (!_hasDocument) _toast(context, 'No PDF opened');
+        return;
+      }
+      await showError(context, e);
     }
-
-    final pages = <_PageRef>[];
-    for (var i = 0; i < doc.pages.count; i++) {
-      pages.add(_PageRef(orig: i, size: doc.pages[i].size));
-    }
-    if (!mounted) {
-      doc.dispose();
-      return;
-    }
-    _finishLoad(
-      name: name,
-      pages: pages,
-      fileSize: bytes.length,
-      bytes: bytes,
-      doc: doc,
-      password: password,
-    );
   }
 
   Future<String?> _askPassword({required bool wrong, Object? error}) {
@@ -1425,7 +1734,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
     String action, {
     bool allowLockedText = false,
   }) {
-    final blocked = _largeMode || (_lockedMode && !allowLockedText);
+    final preparing = _hasDocument && _bytes == null && !allowLockedText;
+    final blocked = _largeMode || (_lockedMode && !allowLockedText) || preparing;
     if (!blocked) return false;
     if (mounted) {
       showDialog<void>(
@@ -1433,13 +1743,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
         builder: (ctx) => AlertDialog(
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-          title: Text(_largeMode ? 'Large PDF mode' : 'Locked PDF mode'),
+          title: Text(_largeMode
+              ? 'Large PDF mode'
+              : _lockedMode
+                  ? 'Locked PDF mode'
+                  : 'Preparing PDF'),
           content: Text(
-            memorySafeActionMessage(
-              action: action,
-              large: _largeMode,
-              locked: _lockedMode,
-            ),
+            preparing && !_largeMode && !_lockedMode
+                ? 'The PDF is open. Its editing copy is still preparing in the background, so $action will be ready in a moment.'
+                : memorySafeActionMessage(
+                    action: action,
+                    large: _largeMode,
+                    locked: _lockedMode,
+                  ),
             style: const TextStyle(height: 1.45),
           ),
           actions: [
@@ -1649,42 +1965,68 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // ----- table of contents (PDF bookmarks, read defensively) -----
 
   void _readToc() {
-    if (_doc == null) {
-      _toc = [];
-      return;
-    }
+    unawaited(_readTocAsync());
+  }
+
+  Future<void> _readTocAsync() async {
     final out = <_TocEntry>[];
-    try {
-      final dynamic bookmarks = _doc!.bookmarks;
-      void walk(dynamic col, int level) {
-        final int count = col.count as int;
-        for (var i = 0; i < count; i++) {
-          final dynamic bm = col[i];
-          var page = -1;
-          try {
-            final dynamic destPage = bm.destination?.page;
-            if (destPage != null) {
-              for (var p = 0; p < _doc!.pages.count; p++) {
-                if (identical(_doc!.pages[p], destPage)) {
-                  page = p;
-                  break;
+    final pdfrxDoc = _pdfrxDoc;
+    if (pdfrxDoc != null) {
+      try {
+        final dynamic outline = await pdfrxDoc.loadOutline();
+        void walk(dynamic nodes, int level) {
+          for (final dynamic node in nodes as Iterable) {
+            final title = cleanExtractedText('${node.title ?? ''}');
+            var page = -1;
+            try {
+              final dynamic dest = node.dest;
+              final dynamic pageNumber = dest?.pageNumber;
+              if (pageNumber is int) page = pageNumber - 1;
+            } catch (_) {}
+            if (title.isNotEmpty) out.add(_TocEntry(title, page, level));
+            try {
+              final dynamic children = node.children;
+              if (children != null) walk(children, level + 1);
+            } catch (_) {}
+          }
+        }
+        walk(outline, 0);
+      } catch (_) {
+        out.clear();
+      }
+    }
+    if (out.isEmpty && _doc != null) {
+      try {
+        final dynamic bookmarks = _doc!.bookmarks;
+        void walk(dynamic col, int level) {
+          final int count = col.count as int;
+          for (var i = 0; i < count; i++) {
+            final dynamic bm = col[i];
+            var page = -1;
+            try {
+              final dynamic destPage = bm.destination?.page;
+              if (destPage != null) {
+                for (var p = 0; p < _doc!.pages.count; p++) {
+                  if (identical(_doc!.pages[p], destPage)) {
+                    page = p;
+                    break;
+                  }
                 }
               }
-            }
-          } catch (_) {}
-          final title = cleanExtractedText('${bm.title ?? ''}');
-          if (title.isNotEmpty) out.add(_TocEntry(title, page, level));
-          try {
-            if ((bm.count as int) > 0) walk(bm, level + 1);
-          } catch (_) {}
+            } catch (_) {}
+            final title = cleanExtractedText('${bm.title ?? ''}');
+            if (title.isNotEmpty) out.add(_TocEntry(title, page, level));
+            try {
+              if ((bm.count as int) > 0) walk(bm, level + 1);
+            } catch (_) {}
+          }
         }
+        walk(bookmarks, 0);
+      } catch (_) {
+        out.clear();
       }
-
-      walk(bookmarks, 0);
-    } catch (_) {
-      out.clear();
     }
-    _toc = out;
+    if (mounted) setState(() => _toc = out);
   }
 
   // ----- text extraction (lazy, per original page) -----
@@ -1692,20 +2034,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
   String _pageText(int shownPage) {
     if (shownPage < 0 || shownPage >= _pageCount) return '';
     final orig = _pages[shownPage].orig;
-    if (orig == null || _doc == null) return '';
+    if (orig == null) return '';
     final cached = _textCache.remove(orig);
     if (cached != null) {
-      _textCache[orig] = cached; // LRU touch
+      _textCache[orig] = cached;
       return cached;
     }
+    if (_doc == null) return '';
     var text = '';
     try {
       text = PdfTextExtractor(_doc!)
           .extractText(startPageIndex: orig, endPageIndex: orig);
     } catch (_) {}
-    // Some PDFs extract as replacement / private-use glyphs that render
-    // as boxes between Hindi letters; drop those, keep real Devanagari
-    // (shown with the bundled Noto Sans Devanagari fallback font).
     text = cleanExtractedText(text);
     while (_textCache.length >= 90) {
       _textCache.remove(_textCache.keys.first);
@@ -1714,11 +2054,37 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return text;
   }
 
-  /// Chunked so extracting many pages never freezes the UI thread.
+  Future<String> _ensurePageText(int shownPage) async {
+    final cached = _pageText(shownPage);
+    if (cached.isNotEmpty || _doc != null) return cached;
+    if (shownPage < 0 || shownPage >= _pageCount) return '';
+    final orig = _pages[shownPage].orig;
+    final doc = _pdfrxDoc;
+    if (orig == null || doc == null || orig >= doc.pages.length) return '';
+    try {
+      final dynamic pageText = await doc.pages[orig].loadText();
+      final text = cleanExtractedText('${pageText.fullText ?? ''}');
+      while (_textCache.length >= 90) {
+        _textCache.remove(_textCache.keys.first);
+      }
+      _textCache[orig] = text;
+      return text;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<void> _prefetchPageText(int center) async {
+    for (final page in [center, center + 1, center - 1]) {
+      if (!mounted) return;
+      await _ensurePageText(page);
+    }
+  }
+
   Future<String> _allText({int maxChars = 60000}) async {
     final buf = StringBuffer();
     for (var i = 0; i < _pageCount && buf.length < maxChars; i++) {
-      final t = _pageText(i).trim();
+      final t = (await _ensurePageText(i)).trim();
       if (t.isNotEmpty) buf.writeln(t);
       if (i % 8 == 7) await Future<void>.delayed(Duration.zero);
     }
@@ -3074,6 +3440,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Widget _reflowView() {
     final text = _pageText(_current).trim();
+    if (text.isEmpty) {
+      unawaited(_ensurePageText(_current).then((_) {
+        if (mounted) setState(() {});
+      }));
+    }
     final dark = _viewMode == _ViewMode.dark || _viewMode == _ViewMode.night;
     final bg = switch (_viewMode) {
       _ViewMode.normal => Colors.white,
@@ -3266,6 +3637,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
       key: _smoothKey,
       bytes: _bytes,
       filePath: _filePath,
+      document: _pdfrxDoc,
+      onViewerReady: _onViewerReady,
       password: _passwordUsed,
       lowMemory: _memorySafeMode,
       name: _name,
@@ -3441,7 +3814,25 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Widget _body() {
     if (_loading) {
-      return const Center(child: CircularProgressIndicator());
+      final progress = _openProgress;
+      return Center(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          CircularProgressIndicator(
+              value: progress == null || progress < 0 ? null : progress),
+          const SizedBox(height: 16),
+          Text(_openStatus, style: const TextStyle(color: kMuted)),
+          if (_openCopyJob != null) ...[
+            const SizedBox(height: 8),
+            TextButton(
+              onPressed: () {
+                final job = _openCopyJob;
+                if (job != null) unawaited(Native.cancel(job));
+              },
+              child: const Text('Cancel'),
+            ),
+          ],
+        ]),
+      );
     }
     if (!_hasDocument) {
       return Center(
@@ -4370,7 +4761,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Future<List<String>> _wordsFromPageText(int start, int end) async {
     final words = <String>[];
     for (var i = start; i <= end && i < _pageCount; i++) {
-      words.addAll(_pageText(i)
+      words.addAll((await _ensurePageText(i))
           .split(RegExp(r'\s+'))
           .where((w) => w.trim().isNotEmpty));
       if (i % 8 == 7) await Future<void>.delayed(Duration.zero);
@@ -4380,7 +4771,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Future<void> _copyPageText() async {
     if (_guardMemorySafe('copying page text', allowLockedText: true)) return;
-    final text = _pageText(_current).trim();
+    final text = (await _ensurePageText(_current)).trim();
     if (text.isEmpty) {
       _toast(context, 'No extractable text on this page');
       return;
@@ -4993,7 +5384,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
               if (i % 8 == 7) {
                 await Future<void>.delayed(Duration.zero);
               }
-              final text = _pageText(i);
+              final text = await _ensurePageText(i);
               if (text.isEmpty) continue;
               int count;
               int firstAt;
@@ -5229,8 +5620,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
   List<TtsLine> _styledLines(int shownPage) {
     if (shownPage < 0 || shownPage >= _pageCount) return const [];
     final orig = _pages[shownPage].orig;
-    if (orig == null || _doc == null) return const [];
-    try {
+    if (orig == null) return const [];
+    if (_doc != null) try {
       final lines = PdfTextExtractor(_doc!)
           .extractTextLines(startPageIndex: orig, endPageIndex: orig);
       final out = <TtsLine>[];
@@ -5273,6 +5664,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final lines = <TtsLine>[];
     var chars = 0;
     for (var i = 0; i < _pageCount && chars < 60000; i++) {
+      await _ensurePageText(i);
       final pageLines = _styledLines(i);
       lines.addAll(pageLines);
       lines.add(const TtsLine(''));
@@ -5343,7 +5735,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
               FilledButton.icon(
                 onPressed: () {
                   Navigator.pop(ctx);
-                  _speakLines(_styledLines(_current));
+                  () async {
+                    await _ensurePageText(_current);
+                    await _speakLines(_styledLines(_current));
+                  }();
                 },
                 icon: const Icon(Icons.play_arrow),
                 label: Text('Read current page (${_current + 1})'),
@@ -5506,13 +5901,20 @@ class _ReaderScreenState extends State<ReaderScreen> {
         ],
       };
 
-  Future<Uint8List> _buildEditedBytes() {
-    if (_memorySafeMode || _bytes == null) {
+  Future<Uint8List> _buildEditedBytes() async {
+    if (_memorySafeMode) {
       throw StateError(memorySafeActionMessage(
         action: 'saving edited pages',
         large: _largeMode,
         locked: _lockedMode,
       ));
+    }
+    if (_bytes == null) {
+      await _prepareWorkingCopyAfterFirstPage(_name, _fileSize);
+    }
+    if (_bytes == null) {
+      throw StateError(
+          'The editing copy is still preparing. Please try again in a moment.');
     }
     return compute(_buildEditedJob, _editedJob());
   }
@@ -5552,19 +5954,46 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   Future<bool> _saveCopy() async {
-    if (_guardMemorySafe('saving edited pages')) return false;
     try {
-      final bytes = await _buildEditedBytes();
       final suggested = '${safeName(_baseName(_name))}-edited';
-      if (!mounted) return false;
-      // Pehle poora Save & Share sheet (watermark/page size/WhatsApp/
-      // Telegram/Phone/Gallery/Private/Drive/App), seedha picker nahi.
-      final saved = await showSmartSaveSheet(context,
-          pdfBytes: bytes,
-          defaultName: suggested,
-          originalPath: _originalPath,
-          initialWatermark: false);
-      if (saved && mounted) setState(() => _edited = false);
+      Uint8List? prepared;
+      var originalSaved = false;
+      final unavailable = _memorySafeMode
+          ? memorySafeActionMessage(
+              action: 'saving edited pages',
+              large: _largeMode,
+              locked: _lockedMode,
+            )
+          : null;
+      // Sheet first frame immediately; edited rebuild starts behind it.
+      final saved = await showSmartSaveSheet(
+        context,
+        prepareBytes: unavailable == null
+            ? () async {
+                prepared = await _buildEditedBytes();
+                return prepared!;
+              }
+            : null,
+        unavailableMessage: unavailable,
+        onOriginalSaved: () => originalSaved = true,
+        knownPages: _pageCount,
+        knownFirstPageSize: _pages.isEmpty ? null : _pages.first.size,
+        sourceSize: _fileSize > 0 ? _fileSize : null,
+        defaultName: suggested,
+        originalPath: _originalPath,
+        initialWatermark: false,
+      );
+      if (saved && mounted) {
+        if (originalSaved && prepared != null) {
+          try {
+            final p = await SharedPreferences.getInstance();
+            await p.remove('reader_ann_$_fileKey');
+          } catch (_) {}
+          await _load(prepared!, _name);
+        } else {
+          setState(() => _edited = false);
+        }
+      }
       return saved;
     } catch (e) {
       if (mounted) await showError(context, e);
@@ -5573,46 +6002,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   Future<void> _saveDialog() async {
-    if (_guardMemorySafe('saving edited pages')) return;
-    if (_bytes == null) return;
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      shape: _sheetShape,
-      builder: (ctx) => _sheet(
-        ctx,
-        'Save changes',
-        Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            FilledButton.icon(
-              onPressed: () => Navigator.pop(ctx, 'original'),
-              icon: const Icon(Icons.save),
-              label: Text(_originalPath == null
-                  ? 'Save in Original (will save a copy)'
-                  : 'Save in Original file'),
-            ),
-            const SizedBox(height: 10),
-            OutlinedButton.icon(
-              onPressed: () => Navigator.pop(ctx, 'copy'),
-              icon: const Icon(Icons.file_copy_outlined),
-              label: const Text('Save as Copy…'),
-            ),
-            const SizedBox(height: 6),
-            const Text(
-              'Drawings, notes, photos, inserted pages, rotation and crop '
-              'are burned into the saved PDF.',
-              style: TextStyle(color: kMuted, height: 1.4),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (choice == 'original') {
-      await _saveOriginal();
-    } else if (choice == 'copy') {
-      await _saveCopy();
-    }
+    // Save tap goes straight to the full Save & Share sheet.
+    // Original/Copy choice lives inside that sheet.
+    await _saveCopy();
   }
 
   Future<void> _handleBack() async {

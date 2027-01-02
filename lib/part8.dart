@@ -531,6 +531,10 @@ class _StorageSectionState extends State<StorageSection> {
 class LockGate extends StatefulWidget {
   final Widget child;
   const LockGate({super.key, required this.child});
+
+  /// True once this process has passed the app lock (or lock is off).
+  /// Warm external opens use it so they never bypass a locked session.
+  static bool sessionUnlocked = false;
   @override
   State<LockGate> createState() => _LockGateState();
 }
@@ -548,6 +552,7 @@ class _LockGateState extends State<LockGate> {
   Future<void> _check() async {
     await AppSettings.load();
     if (!AppSettings.appLockOn.value) {
+      LockGate.sessionUnlocked = true;
       if (mounted) setState(() { _unlocked = true; _checking = false; });
       return;
     }
@@ -562,11 +567,13 @@ class _LockGateState extends State<LockGate> {
         options: const AuthenticationOptions(stickyAuth: true),
       );
       if (mounted) {
+        LockGate.sessionUnlocked = ok;
         setState(() { _unlocked = ok; _checking = false; });
         if (ok) showActionFeedback(context, FeedbackKind.unlock);
       }
     } catch (e) {
       // Phone me lock hi nahi hai to app band nahi karna chahiye.
+      LockGate.sessionUnlocked = true;
       if (mounted) setState(() { _unlocked = true; _checking = false; });
     }
   }

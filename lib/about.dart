@@ -79,7 +79,7 @@ class AboutPage extends StatelessWidget {
                   const Text('PDF Reader, Editor & Tools',
                       style: TextStyle(color: kMuted)),
                   const SizedBox(height: 4),
-                  const Text('Version 2.0.3',
+                  const Text('Version 2.0.4',
                       style: TextStyle(color: kMuted)),
                   const SizedBox(height: 10),
                   const Text(
@@ -117,7 +117,7 @@ class AboutPage extends StatelessWidget {
               showLicensePage(
                 context: context,
                 applicationName: 'SP Docs Pro',
-                applicationVersion: '2.0.3',
+                applicationVersion: '2.0.4',
                 applicationLegalese:
                     '© SHUBHAM KUMAWAT. All rights reserved.',
               );

@@ -1,13 +1,19 @@
-import 'dart:typed_data';
-import 'package:file_selector/file_selector.dart';
+import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:share_plus/share_plus.dart';
-import 'package:syncfusion_flutter_pdf/pdf.dart';
+import 'errors.dart';
+import 'fast/native_bridge.dart';
+import 'fast/pdf_password_job.dart';
 import 'feedback.dart';
+import 'settings.dart';
 import 'theme.dart';
 import 'utils.dart';
 
-/// Lock: PDF par password lagao. Unlock: sahi password se hatao.
+/// Lock / Unlock PDF.
+///
+/// v46: the old UI-thread flow (whole-file bytes + Syncfusion
+/// copyPages of every page + watermark/save + read-back/reparse) is
+/// deleted. Work runs in a background isolate through PDFium with
+/// streamed disk output, progress and Cancel.
 class PasswordTool extends StatefulWidget {
   final bool lock;
   const PasswordTool({super.key, required this.lock});
@@ -17,37 +23,76 @@ class PasswordTool extends StatefulWidget {
 }
 
 class _PasswordToolState extends State<PasswordTool> {
-  Uint8List? bytes;
+  PdfInput? _input;
   String fileName = 'Pick a PDF';
   bool busy = false;
   bool showPassword = false;
+  double? _progress;
+  String _stage = '';
+  PdfJob? _job;
+  String? _copyJob;
   final _password = TextEditingController();
   final _confirm = TextEditingController();
 
   @override
   void dispose() {
+    final job = _job;
+    if (job != null) job.cancel();
+    final copyJob = _copyJob;
+    if (copyJob != null) Native.cancel(copyJob);
     _password.dispose();
     _confirm.dispose();
     super.dispose();
   }
 
   Future<void> pick() async {
-    const group = XTypeGroup(label: 'PDF', extensions: ['pdf']);
-    final file = await openFile(acceptedTypeGroups: [group]);
-    if (file == null) return;
-    final data = await file.readAsBytes();
-    setState(() {
-      bytes = data;
-      fileName = file.name;
-    });
-    if (mounted) {
+    if (busy) return;
+    try {
+      final picked = await Native.pickPdf();
+      if (picked == null || !mounted) return;
+      setState(() {
+        _input = picked;
+        fileName = picked.name;
+      });
       showActionFeedback(context, FeedbackKind.page,
-          message: 'PDF loaded');
+          message: 'PDF selected');
+    } catch (e) {
+      if (mounted) await showError(context, e);
+    }
+  }
+
+  Future<String> _inputPath() async {
+    final input = _input!;
+    if (input.path != null && input.path!.isNotEmpty) return input.path!;
+    final job = _copyJob = Native.newJob();
+    if (mounted) {
+      setState(() {
+        _stage = 'Downloading from source app…';
+        _progress = -1;
+      });
+    }
+    try {
+      return await Native.copyToCache(
+        input,
+        job: job,
+        onProgress: (v) {
+          if (mounted) {
+            setState(() {
+              _progress = v;
+              _stage = v < 0
+                  ? 'Downloading from source app…'
+                  : 'Downloading ${(v * 100).round()}%';
+            });
+          }
+        },
+      );
+    } finally {
+      if (_copyJob == job) _copyJob = null;
     }
   }
 
   Future<void> apply() async {
-    if (bytes == null) return;
+    if (busy || _input == null) return;
     final pw = _password.text;
     if (pw.isEmpty) {
       showActionFeedback(context, FeedbackKind.error,
@@ -59,46 +104,91 @@ class _PasswordToolState extends State<PasswordTool> {
           message: 'The two passwords do not match');
       return;
     }
-    setState(() => busy = true);
+    setState(() {
+      busy = true;
+      _progress = -1;
+      _stage = widget.lock ? 'Locking…' : 'Unlocking…';
+    });
     try {
-      // Lock me bina password khulta hai; Unlock me password se khulta hai.
-      final src = widget.lock
-          ? PdfDocument(inputBytes: bytes!)
-          : PdfDocument(inputBytes: bytes!, password: pw);
-      final out = PdfDocument();
-      copyPages(src, out, List.generate(src.pages.count, (i) => i));
-      src.dispose();
-      final base = fileName.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
-      final file = await writePdf(
-        out,
-        widget.lock ? '$base-locked' : '$base-unlocked',
-        password: widget.lock ? pw : null,
-      );
+      final inputPath = await _inputPath();
       if (!mounted) return;
+      final base = fileName.replaceAll(
+          RegExp(r'\.pdf$', caseSensitive: false), '');
+      final outName = widget.lock ? '$base-locked' : '$base-unlocked';
+      final watermark =
+          AppSettings.watermarkOn.value ? AppSettings.watermarkText.value : null;
+      void onProgress(double v, String stage) {
+        if (mounted) {
+          setState(() {
+            _progress = v;
+            _stage = stage;
+          });
+        }
+      }
+
+      final job = widget.lock
+          ? PdfJob.lock(
+              inputPath: inputPath,
+              outName: outName,
+              password: pw,
+              watermark: watermark,
+              onProgress: onProgress,
+            )
+          : PdfJob.unlock(
+              inputPath: inputPath,
+              outName: outName,
+              password: pw,
+              watermark: watermark,
+              onProgress: onProgress,
+            );
+      _job = job;
+      final File out = await job.result;
+      _job = null;
+      if (!mounted) return;
+      setState(() {
+        busy = false;
+        _progress = null;
+        _stage = '';
+      });
       showActionFeedback(
           context, widget.lock ? FeedbackKind.lock : FeedbackKind.unlock);
-      await Future<void>.delayed(const Duration(milliseconds: 750));
-      if (mounted) await saveFileFlow(context, file);
+      await saveFileFlow(context, out, initialWatermark: false);
       if (mounted) showActionFeedback(context, FeedbackKind.save);
-    } catch (e) {
+    } on PdfJobCancelled {
       if (mounted) {
-        showActionFeedback(context, FeedbackKind.error,
-            message: widget.lock
-                ? 'Could not lock the PDF'
-                : 'That password looks wrong');
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text(widget.lock
-                ? 'Error: $e'
-                : 'Incorrect password, please try again')));
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Cancelled.')));
       }
+    } on PdfJobException catch (e) {
+      if (mounted) {
+        showActionFeedback(context, FeedbackKind.error, message: e.message);
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(e.message)));
+      }
+    } catch (e) {
+      if (mounted) await showError(context, e);
     } finally {
-      if (mounted) setState(() => busy = false);
+      _job = null;
+      if (mounted && busy) {
+        setState(() {
+          busy = false;
+          _progress = null;
+          _stage = '';
+        });
+      }
     }
+  }
+
+  void _cancel() {
+    final copyJob = _copyJob;
+    if (copyJob != null) Native.cancel(copyJob);
+    _job?.cancel();
   }
 
   @override
   Widget build(BuildContext context) {
     final lock = widget.lock;
+    final progress = _progress;
     return Scaffold(
       appBar: AppBar(title: Text(lock ? 'Lock PDF' : 'Unlock PDF')),
       body: PastelBackground(
@@ -138,6 +228,7 @@ class _PasswordToolState extends State<PasswordTool> {
             TextField(
               controller: _password,
               obscureText: !showPassword,
+              enabled: !busy,
               decoration: InputDecoration(
                 labelText: lock ? 'New password' : 'PDF password',
                 prefixIcon: const Icon(Icons.key, color: kPrimary),
@@ -154,6 +245,7 @@ class _PasswordToolState extends State<PasswordTool> {
               TextField(
                 controller: _confirm,
                 obscureText: !showPassword,
+                enabled: !busy,
                 decoration: const InputDecoration(
                   labelText: 'Enter the password again',
                   prefixIcon: Icon(Icons.key, color: Color(0xFF9B5DE5)),
@@ -167,9 +259,29 @@ class _PasswordToolState extends State<PasswordTool> {
                 ),
               ),
             ],
+            if (busy) ...[
+              const SizedBox(height: 22),
+              LinearProgressIndicator(
+                value: progress == null || progress < 0 ? null : progress,
+              ),
+              const SizedBox(height: 10),
+              Text(
+                progress != null && progress >= 0
+                    ? '$_stage ${(progress * 100).round()}%'
+                    : _stage,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: kMuted),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: _cancel,
+                icon: const Icon(Icons.close),
+                label: const Text('Cancel'),
+              ),
+            ],
             const SizedBox(height: 22),
             FilledButton.icon(
-              onPressed: (busy || bytes == null) ? null : apply,
+              onPressed: (busy || _input == null) ? null : apply,
               icon: Icon(lock ? Icons.lock : Icons.lock_open),
               label: Text(busy
                   ? 'Working…'

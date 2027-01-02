@@ -56,7 +56,20 @@ class PdfThumbnailService {
     this.lowMemory = false,
   })  : _bytes = bytes,
         _filePath = null,
+        _sharedDoc = null,
         _fileSize = bytes.length;
+
+  /// Shares the reader's already-open document; never closes it.
+  PdfThumbnailService.document(
+    PdfDocument document, {
+    required this.sourceName,
+    required int fileSize,
+    this.password,
+    this.lowMemory = true,
+  })  : _bytes = null,
+        _filePath = null,
+        _sharedDoc = document,
+        _fileSize = fileSize;
 
   /// File-backed thumbnails for large PDFs. The document is opened
   /// lazily, only when the Pages drawer first requests a tile.
@@ -68,10 +81,12 @@ class PdfThumbnailService {
     this.lowMemory = true,
   })  : _bytes = null,
         _filePath = filePath,
+        _sharedDoc = null,
         _fileSize = fileSize;
 
   final Uint8List? _bytes;
   final String? _filePath;
+  final PdfDocument? _sharedDoc;
   final int _fileSize;
   final String sourceName;
   final String? password;
@@ -152,6 +167,10 @@ class PdfThumbnailService {
   Future<PdfDocument?> _open() {
     return _docFuture ??= () async {
       try {
+        if (_sharedDoc != null) {
+          _pageCount = _sharedDoc.pages.length;
+          return _doc = _sharedDoc;
+        }
         await pdfrxFlutterInitialize();
         final pw = password;
         Future<String?> passwordProvider() async => pw;
@@ -438,7 +457,7 @@ class PdfThumbnailService {
     }
     _cache.clear();
     _cacheBytes = 0;
-    _doc?.dispose();
+    if (_sharedDoc == null) _doc?.dispose();
     _doc = null;
   }
 }

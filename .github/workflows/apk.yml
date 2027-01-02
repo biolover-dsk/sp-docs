@@ -125,6 +125,16 @@ jobs:
                           ' android:resource="@xml/file_paths"/>\n'
                           '        </provider>\n    ')
               t=t.replace('</application>', provider+'</application>',1)
+          # Warm WhatsApp/Open With must reuse the running engine/activity.
+          if 'android:launchMode=' not in t:
+              t=t.replace('<activity', '<activity android:launchMode="singleTask"', 1)
+          if 'android.intent.action.SEND' not in t:
+              send_filter = ('            <intent-filter>\n'
+                             '                <action android:name="android.intent.action.SEND"/>\n'
+                             '                <category android:name="android.intent.category.DEFAULT"/>\n'
+                             '                <data android:mimeType="application/pdf"/>\n'
+                             '            </intent-filter>\n        ')
+              t=t.replace('</activity>', send_filter+'</activity>',1)
           if 'android.intent.action.VIEW' not in t:
               # Open With: PDF + PowerPoint + Word + Excel + text + images.
               # One intent-filter per mime type (Android merges data attrs).
