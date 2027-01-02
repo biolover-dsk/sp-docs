@@ -781,7 +781,7 @@ class MainActivity : FlutterFragmentActivity() {
             if (f.exists() && f.length() > 0) return f.absolutePath
         }
         val dir = File(cacheDir, "sp_open").apply { mkdirs() }
-        val safe = name.replace(Regex("[^\p{L}\p{N}._ -]"), "_")
+        val safe = name.replace(Regex("[^\\p{L}\\p{N}._ -]"), "_")
             .takeLast(60).ifBlank { "Document.pdf" }
         val size = describeDocument(uri)["size"] as? Long ?: -1L
         val digest = MessageDigest.getInstance("SHA-256")
