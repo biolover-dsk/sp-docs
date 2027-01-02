@@ -9,6 +9,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 
 import 'feedback.dart';
+import 'large_file.dart';
 import 'part5.dart' show pickPdf, pdfPickerCard, err;
 import 'theme.dart';
 import 'utils.dart';
@@ -99,7 +100,12 @@ class Library {
     final list = await load();
     final old = list.where((e) => e.uri == uri).firstOrNull;
     var cachePath = old?.path ?? '';
-    if (bytes != null && bytes.isNotEmpty) {
+    // Large files: metadata/URI only. Never write another full
+    // byte copy into Recent cache.
+    if (bytes != null &&
+        bytes.isNotEmpty &&
+        !isLargeDocumentSize(size) &&
+        !isLargeDocumentSize(bytes.length)) {
       try {
         final d = Directory('${(await dir()).path}/recent_cache');
         await d.create(recursive: true);
@@ -123,14 +129,25 @@ class Library {
     await save(list);
   }
 
-  /// Cached-copy bytes for a Recent entry, or null.
-  static Future<Uint8List?> cachedBytes(LibEntry e) async {
+  /// Cached file for a Recent entry, or null. Callers must check
+  /// its size before deciding whether bytes are safe to load.
+  static Future<File?> cachedFile(LibEntry e) async {
     if (e.path.isEmpty) return null;
     try {
       final f = File(e.path);
-      if (await f.exists() && await f.length() > 0) return f.readAsBytes();
+      if (await f.exists() && await f.length() > 0) return f;
     } catch (_) {}
     return null;
+  }
+
+  /// Cached-copy bytes for a small Recent entry, or null. Large
+  /// cached files deliberately return null here so no caller can
+  /// accidentally load them whole into memory.
+  static Future<Uint8List?> cachedBytes(LibEntry e) async {
+    final f = await cachedFile(e);
+    if (f == null) return null;
+    if (isLargeDocumentSize(await f.length())) return null;
+    return f.readAsBytes();
   }
 
   /// Home delete: app-owned files are deleted; a phone file is only
@@ -160,13 +177,28 @@ class Library {
   static Future<LibEntry?> importPdf() async {
     final picked = await pickPdf();
     if (picked == null) return null;
-    final bytes = await picked.readAsBytes();
+    final size = await picked.length();
     final d = await dir();
     final f = File('${d.path}/${safeName(picked.name.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), ''))}.pdf');
-    await f.writeAsBytes(bytes, flush: true);
+    if (picked.path.isNotEmpty) {
+      // Stream-copy in chunks; importing a >110 MB PDF must not
+      // load it whole into Dart memory.
+      final sink = f.openWrite();
+      try {
+        await sink.addStream(File(picked.path).openRead());
+        await sink.flush();
+      } finally {
+        await sink.close();
+      }
+    } else if (!isLargeDocumentSize(size)) {
+      await f.writeAsBytes(await picked.readAsBytes(), flush: true);
+    } else {
+      throw 'This large PDF could not be imported safely from this picker. Open it from the Reader instead.';
+    }
     final list = await load();
     final e = LibEntry(f.path.split('/').last, f.path,
-        date: DateTime.now().millisecondsSinceEpoch);
+        date: DateTime.now().millisecondsSinceEpoch,
+        size: await f.length());
     list.removeWhere((x) => x.path == e.path);
     list.insert(0, e);
     await save(list);

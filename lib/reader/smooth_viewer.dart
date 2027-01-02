@@ -12,6 +12,8 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:pdfrx/pdfrx.dart';
 
+import '../large_file.dart';
+
 /// Reading colour modes for the smooth viewer.
 enum SmoothColorMode { light, sepia, dark }
 
@@ -45,7 +47,12 @@ Color smoothBackground(SmoothColorMode mode) => switch (mode) {
     };
 
 class SmoothPdfViewer extends StatefulWidget {
-  final Uint8List bytes;
+  /// Small unlocked/locked PDFs may be memory-backed. Large PDFs
+  /// must use [filePath] so PDFium streams pages from disk.
+  final Uint8List? bytes;
+  final String? filePath;
+  final String? password;
+  final bool lowMemory;
   final String name;
   final int initialPage; // 0-based
   final int pageCount;
@@ -70,7 +77,10 @@ class SmoothPdfViewer extends StatefulWidget {
 
   const SmoothPdfViewer({
     super.key,
-    required this.bytes,
+    this.bytes,
+    this.filePath,
+    this.password,
+    this.lowMemory = false,
     required this.name,
     required this.pageCount,
     this.initialPage = 0,
@@ -79,7 +89,7 @@ class SmoothPdfViewer extends StatefulWidget {
     this.pageOverlayBuilder,
     this.interactionEnabled = true,
     this.pageTurns = const [],
-  });
+  }) : assert(bytes != null || filePath != null);
 
   @override
   State<SmoothPdfViewer> createState() => SmoothPdfViewerState();
@@ -153,7 +163,9 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
   void didUpdateWidget(SmoothPdfViewer old) {
     super.didUpdateWidget(old);
     if (!identical(old.bytes, widget.bytes) ||
-        old.bytes.length != widget.bytes.length) {
+        old.bytes?.length != widget.bytes?.length ||
+        old.filePath != widget.filePath ||
+        old.password != widget.password) {
       _appliedTurns.clear();
       _badgePage.value = widget.initialPage + 1;
     } else if (old.pageTurns.toString() != widget.pageTurns.toString()) {
@@ -237,20 +249,7 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
-      children: [
-        Positioned.fill(
-          // pdfrx 2.4.8 has no pageImageColorFilter; filter the surface.
-          child: ColorFiltered(
-            colorFilter: smoothColorFilter(widget.colorMode),
-            child: PdfViewer.data(
-            widget.bytes,
-            // Unique per working copy: structural edits reload, plain
-            // reopen of the same bytes reuses PDFium's cache.
-            sourceName: 'memory:${widget.name}-${widget.bytes.length}-${identityHashCode(widget.bytes)}',
-            key: ValueKey(identityHashCode(widget.bytes)),
-            controller: _controller,
-            params: PdfViewerParams(
+    final params = PdfViewerParams(
               margin: 6,
               panAxis: PanAxis.free,
               panEnabled: widget.interactionEnabled,
@@ -328,10 +327,12 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
                       ],
               backgroundColor: smoothBackground(widget.colorMode),
               // Cache caps: bounded memory on big PDFs (no OOM kill).
-              maxImageBytesCachedOnMemory: 128 * 1024 * 1024, // 128 MB: faster back-scroll
+              maxImageBytesCachedOnMemory: widget.lowMemory
+                  ? largePdfImageCacheBytes
+                  : 128 * 1024 * 1024,
               // Render scale cap: one-pass renders stay <= 2000 px,
               // deeper zoom renders in tiles instead of one huge bitmap.
-              onePassRenderingSizeThreshold: 2000,
+              onePassRenderingSizeThreshold: widget.lowMemory ? 1400 : 2000,
               limitRenderingCache: true,
               calculateInitialPageNumber: (document, controller) =>
                   widget.initialPage + 1,
@@ -371,8 +372,37 @@ class SmoothPdfViewerState extends State<SmoothPdfViewer> {
                 }
                 widget.onPageChanged?.call(pageNumber - 1);
               },
-            ),
-            ),
+    );
+    final password = widget.password;
+    Future<String?> passwordProvider() async => password;
+    final viewer = widget.filePath != null
+        ? PdfViewer.file(
+            widget.filePath!,
+            key: ValueKey('file:${widget.filePath}'),
+            controller: _controller,
+            params: params,
+            passwordProvider: password == null ? null : passwordProvider,
+            useProgressiveLoading: true,
+          )
+        : PdfViewer.data(
+            widget.bytes!,
+            // Unique per working copy: structural edits reload, plain
+            // reopen of the same bytes reuses PDFium's cache.
+            sourceName:
+                'memory:${widget.name}-${widget.bytes!.length}-${identityHashCode(widget.bytes)}',
+            key: ValueKey(identityHashCode(widget.bytes)),
+            controller: _controller,
+            params: params,
+            passwordProvider: password == null ? null : passwordProvider,
+            useProgressiveLoading: true,
+          );
+    return Stack(
+      children: [
+        Positioned.fill(
+          // pdfrx 2.4.8 has no pageImageColorFilter; filter the surface.
+          child: ColorFiltered(
+            colorFilter: smoothColorFilter(widget.colorMode),
+            child: viewer,
           ),
         ),
       ],

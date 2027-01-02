@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,7 +10,9 @@ import 'package:url_launcher/url_launcher.dart';
 import 'feedback.dart';
 import 'festival.dart'
     show activeFestival, festivalPreview, festivalReaderHomeActive, festivalTheme;
+import 'large_file.dart';
 import 'office_reader.dart';
+import 'phone_save.dart';
 import 'part6.dart' show Library;
 import 'part8.dart';
 import 'permissions.dart';
@@ -120,30 +121,114 @@ class _MainShellState extends State<MainShell> {
       return;
     }
     try {
-      final bytes = await info.file.readAsBytes();
-      if (!mounted) return;
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => sniffExtension(bytes, info.name) == 'pdf'
-              ? ReaderScreen(
-                  initialBytes: bytes,
-                  initialName: info.name,
-                  initialPage: info.page)
-              : OfficeReaderScreen(
-                  bytes: bytes, name: info.name, initialPage: info.page),
-        ),
-      );
+      await _openResume(info);
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('Previous file could not be opened.')));
+            content: Text(
+                'Previous file could not be opened. It may have been moved or deleted.')));
       }
     }
   }
 
+  Future<List<int>> _headerForPath(String? path) async {
+    if (path == null || path.isEmpty) return const [];
+    try {
+      final chunks = await File(path).openRead(0, 8192).toList();
+      return [for (final chunk in chunks) ...chunk];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Route a picker/Open With/Resume payload without ever turning
+  /// a large file back into whole-file bytes.
+  Future<void> _openPayload(
+    PickedDocument doc, {
+    int? initialPage,
+  }) async {
+    final header = doc.hasBytes
+        ? doc.bytes!.take(8192).toList()
+        : await _headerForPath(doc.path);
+    final route = documentOpenRoute(
+      name: doc.name,
+      size: doc.size,
+      mime: doc.mime,
+      header: header,
+      hasBytes: doc.hasBytes,
+      hasPath: doc.hasPath,
+    );
+    if (!mounted) return;
+    switch (route) {
+      case DocumentOpenRoute.pdfFile:
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ReaderScreen(
+              initialFilePath: doc.path,
+              initialFileSize: doc.size,
+              initialName: doc.name,
+              initialPage: initialPage,
+              originalPath: doc.uri.isNotEmpty ? doc.uri : doc.path,
+            ),
+          ),
+        );
+      case DocumentOpenRoute.pdfBytes:
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ReaderScreen(
+              initialBytes: doc.bytes,
+              initialName: doc.name,
+              initialPage: initialPage,
+              originalPath: doc.uri.isNotEmpty ? doc.uri : doc.path,
+            ),
+          ),
+        );
+      case DocumentOpenRoute.largeOfficeBlocked:
+        await showLargeOfficeMessage(context, doc.name);
+      case DocumentOpenRoute.officeBytes:
+      case DocumentOpenRoute.officeFileSmall:
+        final bytes = doc.bytes ?? await File(doc.path!).readAsBytes();
+        if (!mounted) return;
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => OfficeReaderScreen(
+              bytes: bytes,
+              name: doc.name,
+              initialPage: initialPage,
+              originalPath: doc.uri.isNotEmpty ? doc.uri : doc.path,
+            ),
+          ),
+        );
+    }
+  }
+
+  Future<void> _openResume(ResumeInfo info) async {
+    final file = info.file;
+    if (file != null) {
+      final size = info.size > 0 ? info.size : await file.length();
+      await _openPayload(
+        PickedDocument(
+          name: info.name,
+          uri: info.uri ?? '',
+          path: file.path,
+          size: size,
+        ),
+        initialPage: info.page,
+      );
+      return;
+    }
+    if (info.hasUri) {
+      final doc = await readUriDocument(info.uri!);
+      await _openPayload(doc, initialPage: info.page);
+      return;
+    }
+    throw 'Previous file source is unavailable';
+  }
+
   /// PDFs opened with SP Docs Pro from other apps (Android VIEW intent).
-  /// Native side (pdftools/openwith) sends {name, bytes}: once via
-  /// getInitialPdf on cold start, then via onPdfOpened while running.
+  /// Native side sends small files as bytes and large files as a
+  /// streamed cache-file path: once via getInitialPdf on cold
+  /// start, then via onPdfOpened while running.
   Future<void> _initOpenWith() async {
     _openWithChannel.setMethodCallHandler((call) async {
       if (call.method == 'onPdfOpened') _openIncomingPdf(call.arguments);
@@ -160,27 +245,26 @@ class _MainShellState extends State<MainShell> {
 
   void _openIncomingPdf(dynamic data) {
     if (!mounted || data is! Map) return;
-    final bytes = data['bytes'];
-    final name = data['name'];
-    final uri = data['uri'];
-    if (bytes is! Uint8List || bytes.isEmpty) return;
+    final PickedDocument doc;
+    try {
+      doc = PickedDocument.fromMap(data);
+    } catch (_) {
+      return;
+    }
     _incomingOpened = true;
     // Post-frame: getInitialPdf can reply before the first frame on
     // cold start, when pushing a route would be unsafe.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
-      final fileName =
-          name is String && name.isNotEmpty ? name : 'document.pdf';
-      if (uri is String && uri.startsWith('content://')) {
-        Library.rememberExternal(fileName, uri, bytes.length, bytes);
+      if (doc.uri.startsWith('content://')) {
+        await Library.rememberExternal(
+          doc.name,
+          doc.uri,
+          doc.size,
+          doc.isLarge ? null : doc.bytes,
+        );
       }
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => sniffExtension(bytes, fileName) == 'pdf'
-              ? ReaderScreen(initialBytes: bytes, initialName: fileName, originalPath: uri is String ? uri : null)
-              : OfficeReaderScreen(bytes: bytes, name: fileName, originalPath: uri is String ? uri : null),
-        ),
-      );
+      if (mounted) await _openPayload(doc);
     });
   }
 

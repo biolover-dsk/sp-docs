@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 
+import 'large_file.dart';
+
 /// Saving files to the phone.
 ///
 /// Root cause of the old "Something went wrong" on Phone Storage: the
@@ -101,11 +103,56 @@ Future<String?> saveBytesViaPicker(String name, Uint8List bytes) async {
 }
 
 
+/// A document returned by Android.
+///
+/// Small files keep the old fast in-memory route ([bytes]). Large
+/// files, and files whose provider does not report a size, are
+/// streamed by Android to an app-private cache file and only
+/// [path]/[size]/[uri] cross the MethodChannel. This is the core
+/// fix for >110 MB files closing the app.
 class PickedDocument {
   final String name;
   final String uri;
-  final Uint8List bytes;
-  const PickedDocument(this.name, this.uri, this.bytes);
+  final Uint8List? bytes;
+  final String? path;
+  final int size;
+  final String? mime;
+
+  const PickedDocument({
+    required this.name,
+    required this.uri,
+    this.bytes,
+    this.path,
+    required this.size,
+    this.mime,
+  });
+
+  bool get isLarge => isLargeDocumentSize(size);
+  bool get hasBytes => bytes != null && bytes!.isNotEmpty;
+  bool get hasPath => path != null && path!.isNotEmpty;
+
+  factory PickedDocument.fromMap(Map<dynamic, dynamic> data) {
+    final rawBytes = data['bytes'];
+    final bytes = rawBytes is Uint8List && rawBytes.isNotEmpty
+        ? rawBytes
+        : null;
+    final path = data['path'] as String?;
+    final rawSize = data['size'];
+    final size = rawSize is num
+        ? rawSize.toInt()
+        : bytes?.length ?? 0;
+    if (bytes == null && (path == null || path.isEmpty)) {
+      throw 'Picked file could not be read';
+    }
+    return PickedDocument(
+      name: (data['name'] as String?) ?? 'document.pdf',
+      uri: (data['uri'] as String?) ?? '',
+      bytes: bytes,
+      path: path,
+      size: size,
+      mime: data['mime'] as String?,
+    );
+  }
 }
 
 /// Native ACTION_OPEN_DOCUMENT picker. Unlike file_selector, it asks
@@ -114,20 +161,27 @@ class PickedDocument {
 Future<PickedDocument?> pickDocumentNative() async {
   final data = await _channel.invokeMapMethod<String, dynamic>('pickDocument');
   if (data == null) return null;
-  final bytes = data['bytes'];
-  if (bytes is! Uint8List) throw 'Picked file could not be read';
-  return PickedDocument(
-      (data['name'] as String?) ?? 'document.pdf',
-      (data['uri'] as String?) ?? '',
-      bytes);
+  return PickedDocument.fromMap(data);
 }
 
-Future<Uint8List> readUriBytes(String uri) async {
+/// Reopen a phone file. Large files come back as a streamed cache
+/// file path, never as whole-file bytes.
+Future<PickedDocument> readUriDocument(String uri) async {
   final data = await _channel
       .invokeMapMethod<String, dynamic>('readUri', {'uri': uri});
-  final bytes = data?['bytes'];
-  if (bytes is! Uint8List || bytes.isEmpty) {
+  if (data == null) {
     throw 'This phone file could not be opened. It may have been moved or deleted.';
+  }
+  return PickedDocument.fromMap(data);
+}
+
+/// Legacy small-file helper. It deliberately refuses to turn a
+/// large streamed file back into whole-file bytes.
+Future<Uint8List> readUriBytes(String uri) async {
+  final doc = await readUriDocument(uri);
+  final bytes = doc.bytes;
+  if (bytes == null || bytes.isEmpty) {
+    throw 'This is a large file and must be opened in large-file mode.';
   }
   return bytes;
 }

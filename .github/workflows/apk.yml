@@ -20,10 +20,12 @@ jobs:
       - name: Create Android platform (keep our lib + pubspec)
         run: |
           cp -r lib /tmp/our-lib
+          cp -r test /tmp/our-test
           cp pubspec.yaml /tmp/our-pubspec.yaml
           flutter create --platforms=android --project-name pdf_tools --org com.shubhamkumawat .
-          rm -rf lib
+          rm -rf lib test
           cp -r /tmp/our-lib lib
+          cp -r /tmp/our-test test
           cp /tmp/our-pubspec.yaml pubspec.yaml
           sed -i 's/android:label="[^"]*"/android:label="SP Docs Pro"/' android/app/src/main/AndroidManifest.xml
           # SP logo app icon: assets/icon.png se sab densities + adaptive generate karo
@@ -201,6 +203,10 @@ jobs:
           ls -lh assets/fonts/
       - name: Get packages
         run: flutter pub get
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+      - name: Test large/locked routing guards
+        run: flutter test
       - name: Build APK (unsigned, apni key se sign hoga)
         run: flutter build apk --release --build-number=${{ github.run_number }} --obfuscate --split-debug-info=/tmp/symbols
       - name: Verify Hindi font + launcher icons inside APK

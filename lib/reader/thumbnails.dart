@@ -23,6 +23,8 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pdfrx/pdfrx.dart';
 
+import '../large_file.dart';
+
 class _ThumbJob {
   _ThumbJob(this.key, this.orig, this.cropL, this.cropT, this.cropR,
       this.cropB, this.idle);
@@ -47,15 +49,41 @@ class ThumbRequest {
 }
 
 class PdfThumbnailService {
-  PdfThumbnailService(this._bytes, {required this.sourceName});
+  PdfThumbnailService(
+    Uint8List bytes, {
+    required this.sourceName,
+    this.password,
+    this.lowMemory = false,
+  })  : _bytes = bytes,
+        _filePath = null,
+        _fileSize = bytes.length;
 
-  final Uint8List _bytes;
+  /// File-backed thumbnails for large PDFs. The document is opened
+  /// lazily, only when the Pages drawer first requests a tile.
+  PdfThumbnailService.file(
+    String filePath, {
+    required this.sourceName,
+    required int fileSize,
+    this.password,
+    this.lowMemory = true,
+  })  : _bytes = null,
+        _filePath = filePath,
+        _fileSize = fileSize;
+
+  final Uint8List? _bytes;
+  final String? _filePath;
+  final int _fileSize;
   final String sourceName;
+  final String? password;
+  final bool lowMemory;
 
   static const int thumbWidth = 180; // px (Claude guide)
-  static const int _maxMemBytes = 32 * 1024 * 1024; // 32 MB RAM cache
-  static const int _maxDiskBytes = 100 * 1024 * 1024; // 100 MB disk
-  static const int _maxUrgentConcurrent = 3;
+  int get _maxMemBytes =>
+      lowMemory ? largePdfThumbnailCacheBytes : 32 * 1024 * 1024;
+  int get _maxDiskBytes =>
+      lowMemory ? largePdfThumbnailDiskCacheBytes : 100 * 1024 * 1024;
+  int get _maxUrgentConcurrent => lowMemory ? 1 : 3;
+  int get _thumbWidth => lowMemory ? 140 : thumbWidth;
 
   Future<PdfDocument?>? _docFuture;
   PdfDocument? _doc;
@@ -84,18 +112,27 @@ class PdfThumbnailService {
 
   String _computeDocKey() {
     var hash = 0x811c9dc5;
-    void mix(int start, int len) {
-      final end = (start + len).clamp(0, _bytes.length);
-      for (var i = start; i < end; i += 97) {
-        hash = ((hash ^ _bytes[i]) * 0x01000193) & 0xffffffff;
+    final bytes = _bytes;
+    if (bytes != null) {
+      void mix(int start, int len) {
+        final end = (start + len).clamp(0, bytes.length);
+        for (var i = start; i < end; i += 97) {
+          hash = ((hash ^ bytes[i]) * 0x01000193) & 0xffffffff;
+        }
+      }
+
+      mix(0, 65536);
+      mix(bytes.length ~/ 2, 65536);
+      if (bytes.length > 65536) mix(bytes.length - 65536, 65536);
+    } else {
+      // Never read a large file just to name its thumbnail cache.
+      final identity = '$_filePath|$_fileSize|$sourceName';
+      for (final unit in identity.codeUnits) {
+        hash = ((hash ^ unit) * 0x01000193) & 0xffffffff;
       }
     }
-
-    mix(0, 65536);
-    mix(_bytes.length ~/ 2, 65536);
-    if (_bytes.length > 65536) mix(_bytes.length - 65536, 65536);
     final safe = sourceName.replaceAll(RegExp(r'[^\w\-]'), '_');
-    return '${safe}_${_bytes.length}_${hash.toRadixString(16)}';
+    return '${safe}_${_fileSize}_${hash.toRadixString(16)}';
   }
 
   Future<Directory?> _diskDir() async {
@@ -116,9 +153,20 @@ class PdfThumbnailService {
     return _docFuture ??= () async {
       try {
         await pdfrxFlutterInitialize();
-        final doc =
-            await PdfDocument.openData(_bytes,
-            sourceName: '$sourceName-$_docKey');
+        final pw = password;
+        Future<String?> passwordProvider() async => pw;
+        final doc = _filePath != null
+            ? await PdfDocument.openFile(
+                _filePath!,
+                passwordProvider: pw == null ? null : passwordProvider,
+                useProgressiveLoading: true,
+              )
+            : await PdfDocument.openData(
+                _bytes!,
+                sourceName: '$sourceName-$_docKey',
+                passwordProvider: pw == null ? null : passwordProvider,
+                useProgressiveLoading: true,
+              );
         if (_disposed) {
           await doc.dispose();
           return null;
@@ -161,6 +209,7 @@ class PdfThumbnailService {
   }
 
   void _armIdle() {
+    if (lowMemory) return; // no speculative renders in large mode
     _idleTimer?.cancel();
     _idleTimer = Timer(const Duration(milliseconds: 450), () {
       if (_disposed) return;
@@ -328,7 +377,7 @@ class PdfThumbnailService {
             job.orig < doc.pages.length) {
           final page = doc.pages[job.orig];
           // 180 px wide, long side capped so tall scans stay small.
-          var fullW = thumbWidth.toDouble();
+          var fullW = _thumbWidth.toDouble();
           var fullH = fullW * page.height / page.width;
           if (fullH > 260) {
             fullH = 260;

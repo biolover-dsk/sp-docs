@@ -24,9 +24,11 @@ import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
+import java.security.MessageDigest
 
 class MainActivity : FlutterFragmentActivity() {
     private var openWithChannel: MethodChannel? = null
@@ -486,8 +488,119 @@ class MainActivity : FlutterFragmentActivity() {
         return uri.lastPathSegment?.substringAfterLast('/') ?: "document.pdf"
     }
 
-    /// Reads the PDF bytes off the main thread, then calls back on it
-    /// with {name, bytes} (or null when unreadable).
+    private fun queryDocumentSize(uri: Uri): Long {
+        try {
+            contentResolver.query(
+                uri, arrayOf(OpenableColumns.SIZE), null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0 && !cursor.isNull(idx)) {
+                        val size = cursor.getLong(idx)
+                        if (size > 0) return size
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Some providers do not expose SIZE; streaming below is
+            // still safe because unknown-size files use a cache file.
+        }
+        try {
+            contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                if (afd.length > 0) return afd.length
+            }
+        } catch (_: Exception) {
+            // Fall through to unknown size.
+        }
+        return -1L
+    }
+
+    private fun largeCacheFile(uri: Uri, name: String, size: Long): File {
+        val dir = File(cacheDir, "large_docs")
+        if (!dir.exists()) dir.mkdirs()
+        // Opportunistic cleanup: streamed copies are a cache, not a
+        // second library. Recent/Resume keep the original URI, so an
+        // old cache file can always be recreated by streaming again.
+        try {
+            val cutoff = System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L
+            dir.listFiles()?.forEach { old ->
+                if (old.isFile && old.lastModified() < cutoff) old.delete()
+            }
+        } catch (_: Exception) {
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(uri.toString().toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(20)
+        val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .take(80)
+            .ifBlank { "document.pdf" }
+        return File(dir, "$digest-$size-$safeName")
+    }
+
+    /// Stream-copy a content URI to an app-private cache file in
+    /// 64 KiB chunks. The whole file is never held in RAM and never
+    /// crosses the MethodChannel as bytes.
+    private fun streamUriToCache(
+        uri: Uri,
+        name: String,
+        expectedSize: Long,
+        prefix: ByteArray = ByteArray(0)
+    ): File? {
+        val dest = largeCacheFile(uri, name, expectedSize)
+        if (prefix.isEmpty() && expectedSize > 0 && dest.exists() &&
+            dest.length() == expectedSize
+        ) {
+            return dest
+        }
+        val tmp = File(dest.parentFile, dest.name + ".tmp")
+        try {
+            if (tmp.exists()) tmp.delete()
+            FileOutputStream(tmp).use { out ->
+                if (prefix.isNotEmpty()) out.write(prefix)
+                val input = contentResolver.openInputStream(uri)
+                    ?: return null
+                input.use { stream ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read < 0) break
+                        if (read > 0) out.write(buffer, 0, read)
+                    }
+                }
+                out.flush()
+                try {
+                    out.fd.sync()
+                } catch (_: Exception) {
+                }
+            }
+            if (tmp.length() <= 0L) {
+                tmp.delete()
+                return null
+            }
+            if (dest.exists()) dest.delete()
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+            }
+            return dest
+        } catch (_: Exception) {
+            try {
+                tmp.delete()
+            } catch (_: Exception) {
+            }
+            return null
+        }
+    }
+
+    /// Opens a document off the main thread.
+    ///
+    /// Small known-size files keep the old {name, bytes} payload.
+    /// Large files (>= 64 MiB) and unknown-size files are streamed
+    /// to a cache file and return {name, path, uri, size, mime}
+    /// with no bytes. If a provider lies about SIZE and a supposedly
+    /// small file grows past the threshold while reading, the read
+    /// switches to the same streamed-file route.
     private fun readPdfAsync(
         uri: Uri,
         name: String?,
@@ -495,16 +608,154 @@ class MainActivity : FlutterFragmentActivity() {
     ) {
         Thread {
             val payload: Map<String, Any>? = try {
-                val bytes = contentResolver.openInputStream(uri)?.use {
-                    it.readBytes()
+                val display = if (name.isNullOrBlank()) {
+                    displayName(uri)
+                } else {
+                    name
                 }
-                if (bytes == null || bytes.isEmpty()) null
-                else mapOf(
-                    "name" to (name ?: "document.pdf"),
-                    "bytes" to bytes,
-                    "uri" to uri.toString(),
-                    "size" to bytes.size
-                )
+                val mime = try {
+                    contentResolver.getType(uri)
+                } catch (_: Exception) {
+                    null
+                }
+                // Some senders use file:// instead of content://.
+                // A large local file can be opened directly by path;
+                // never read it into memory first.
+                var earlyPayload: Map<String, Any>? = null
+                if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                    val local = File(uri.path!!)
+                    if (local.exists() && local.length() > 0) {
+                        val threshold = 64L * 1024L * 1024L
+                        if (local.length() >= threshold) {
+                            earlyPayload = mapOf(
+                                "name" to display,
+                                "path" to local.absolutePath,
+                                "uri" to uri.toString(),
+                                "size" to local.length(),
+                                "mime" to (mime ?: "")
+                            )
+                        }
+                    }
+                }
+                val knownSize = queryDocumentSize(uri)
+                val threshold = 64L * 1024L * 1024L
+                if (earlyPayload != null) {
+                    earlyPayload
+                } else if (knownSize < 0 || knownSize >= threshold) {
+                    val file = streamUriToCache(uri, display, knownSize)
+                    if (file == null) null else mapOf(
+                        "name" to display,
+                        "path" to file.absolutePath,
+                        "uri" to uri.toString(),
+                        "size" to file.length(),
+                        "mime" to (mime ?: "")
+                    )
+                } else {
+                    val input = contentResolver.openInputStream(uri)
+                    if (input == null) {
+                        null
+                    } else {
+                        var overflowPrefix: ByteArray? = null
+                        val bytes = input.use { stream ->
+                            val out = ByteArrayOutputStream()
+                            val buffer = ByteArray(64 * 1024)
+                            var total = 0L
+                            while (true) {
+                                val read = stream.read(buffer)
+                                if (read < 0) break
+                                if (read == 0) continue
+                                total += read
+                                if (total >= threshold) {
+                                    // Provider size was wrong. Keep
+                                    // only the already-read prefix in
+                                    // RAM (< threshold + one chunk),
+                                    // then stream the rest to disk by
+                                    // reopening below.
+                                    out.write(buffer, 0, read)
+                                    overflowPrefix = out.toByteArray()
+                                    break
+                                }
+                                out.write(buffer, 0, read)
+                            }
+                            out.toByteArray()
+                        }
+                        val prefix = overflowPrefix
+                        if (prefix != null) {
+                            // Reopen and skip the prefix bytes while
+                            // streaming, so no byte is duplicated.
+                            val dest = largeCacheFile(uri, display, -1L)
+                            val tmp = File(dest.parentFile, dest.name + ".tmp")
+                            var copied: File? = null
+                            try {
+                                if (tmp.exists()) tmp.delete()
+                                FileOutputStream(tmp).use { out ->
+                                    out.write(prefix)
+                                    val again = contentResolver
+                                        .openInputStream(uri)
+                                        ?: throw IllegalStateException(
+                                            "Could not reopen file")
+                                    again.use { stream ->
+                                        var skipped = 0L
+                                        val skipBuffer = ByteArray(64 * 1024)
+                                        while (skipped < prefix.size) {
+                                            val want = minOf(
+                                                skipBuffer.size.toLong(),
+                                                prefix.size - skipped
+                                            ).toInt()
+                                            val read = stream.read(
+                                                skipBuffer, 0, want)
+                                            if (read < 0) break
+                                            skipped += read
+                                        }
+                                        val buffer = ByteArray(64 * 1024)
+                                        while (true) {
+                                            val read = stream.read(buffer)
+                                            if (read < 0) break
+                                            if (read > 0) {
+                                                out.write(buffer, 0, read)
+                                            }
+                                        }
+                                    }
+                                    out.flush()
+                                    try {
+                                        out.fd.sync()
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                                if (tmp.length() > 0L) {
+                                    if (dest.exists()) dest.delete()
+                                    if (!tmp.renameTo(dest)) {
+                                        tmp.copyTo(dest, overwrite = true)
+                                        tmp.delete()
+                                    }
+                                    copied = dest
+                                }
+                            } catch (_: Exception) {
+                                try {
+                                    tmp.delete()
+                                } catch (_: Exception) {
+                                }
+                            }
+                            if (copied == null) null else mapOf(
+                                "name" to display,
+                                "path" to copied.absolutePath,
+                                "uri" to uri.toString(),
+                                "size" to copied.length(),
+                                "mime" to (mime ?: "")
+                            )
+                        } else if (bytes.isEmpty()) {
+                            null
+                        } else {
+                            mapOf(
+                                "name" to display,
+                                "bytes" to bytes,
+                                "uri" to uri.toString(),
+                                "size" to bytes.size,
+                                "mime" to (mime ?: "")
+                            )
+                        }
+                    }
+                }
             } catch (_: Exception) {
                 null
             }

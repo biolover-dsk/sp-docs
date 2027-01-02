@@ -21,6 +21,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 
 import 'errors.dart';
+import 'large_file.dart';
 import 'office_editor.dart';
 import 'resume.dart';
 import 'smart_tts.dart';
@@ -639,6 +640,12 @@ class _OfficeReaderScreenState extends State<OfficeReaderScreen> {
   @override
   void initState() {
     super.initState();
+    if (isLargeDocumentSize(widget.bytes.length)) {
+      // Last-resort guard: large office files are stopped before
+      // parsing so they cannot OOM-close the app.
+      _error = largeOfficeMessage(widget.name);
+      return;
+    }
     // Parse off the UI thread: big PPTX from WhatsApp froze the first
     // frame. Resume copy is deferred for the same reason.
     compute(_parseInIsolate, (widget.bytes, widget.name)).then((doc) {
