@@ -19,7 +19,7 @@ void main() {
       expect(password, contains('Native.pickPdf'));
       final core = read('lib/fast/pdfium_core.dart');
       expect(core, contains('FPDF_SaveAsCopy'));
-      expect(core, contains('PdfJobCancelled'));
+      expect(core, contains("'cancelled'"));
     });
 
     test('external open is fd/custom and one-document', () {

@@ -954,13 +954,16 @@ class _SmartSaveSheetState extends State<_SmartSaveSheet> {
           borderRadius: BorderRadius.circular(18),
           border: Border.all(color: const Color(0xFFE8DFF5)),
         ),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        child: Material(
+          type: MaterialType.transparency,
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(title,
               style: const TextStyle(
                   fontWeight: FontWeight.w800, color: kInk, fontSize: 15)),
           const SizedBox(height: 10),
           child,
-        ]),
+          ]),
+        ),
       );
 
   Widget _chip(String label, bool selected, VoidCallback onTap) => Padding(
