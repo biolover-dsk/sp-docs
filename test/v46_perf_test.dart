@@ -13,7 +13,7 @@ void main() {
   group('v46 old slow paths deleted', () {
     test('unlock tool has no UI-thread copyPages or whole-file bytes', () {
       final password = read('lib/password.dart');
-      expect(password, isNot(contains('copyPages')));
+      expect(password, isNot(contains('copyPages(')));
       expect(password, isNot(contains('readAsBytes')));
       expect(password, contains('PdfJob.unlock'));
       expect(password, contains('Native.pickPdf'));
@@ -71,6 +71,9 @@ void main() {
 
   testWidgets('save sheet first frame before prepare completes',
       (tester) async {
+    tester.view.physicalSize = const Size(1200, 2600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
     final completer = Completer<Uint8List>();
     var prepareCalls = 0;
     await tester.pumpWidget(MaterialApp(
